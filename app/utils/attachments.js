@@ -173,8 +173,92 @@ export const isAllowedMediaUrl = (downloadUrl) => {
   }
 };
 
+export const MAX_PDF_SIZE_BYTES = 25 * 1024 * 1024;
+const MAX_IMPORTED_AUDIO_SIZE_BYTES = 25 * 1024 * 1024;
+const MAX_FILES_PER_SELECTION = 10;
+
+export const isPdfWithinSizeLimit = (file) =>
+  Boolean(file && file.size <= MAX_PDF_SIZE_BYTES);
+
+export const isValidPdfFile = async (file) => {
+  if (!file || file.type !== "application/pdf") return false;
+
+  try {
+    const header = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+    const pdfSignature = [0x25, 0x50, 0x44, 0x46, 0x2d];
+
+    return pdfSignature.every((byte, index) => header[index] === byte);
+  } catch (error) {
+    return false;
+  }
+};
+
+// File.type determines what can enter the queue. The extension fallback in
+// getMediaKind is only for displaying previously stored attachments.
+const validateAttachmentFile = async (file, { importedAudio }) => {
+  if (!file?.size) return { error: "This file is empty." };
+  const mediaKind = getMediaKind(file.type);
+  if (mediaKind === "file") {
+    return { error: "Only image, video, audio, and PDF files can be attached." };
+  }
+  if (mediaKind === "pdf") {
+    if (!isPdfWithinSizeLimit(file)) {
+      return { error: "PDF files must be 25 MiB or smaller." };
+    }
+    if (!(await isValidPdfFile(file))) {
+      return { error: "Please select a valid PDF file." };
+    }
+  }
+  if (importedAudio && mediaKind === "audio" && file.size > MAX_IMPORTED_AUDIO_SIZE_BYTES) {
+    return { error: "Audio files must be 25 MiB or smaller." };
+  }
+  return { mediaKind };
+};
+
+export const validateAttachmentFiles = async (files) => {
+  const selected = [];
+  let selectionTruncated = false;
+  for (const file of files) {
+    if (selected.length === MAX_FILES_PER_SELECTION) {
+      selectionTruncated = true;
+      break;
+    }
+    selected.push(file);
+  }
+  const results = await Promise.all(
+    selected.map((file) => validateAttachmentFile(file, { importedAudio: true })),
+  );
+  const accepted = [];
+  const errors = [];
+  results.forEach(({ mediaKind, error }, index) => {
+    const file = selected[index];
+    if (error) {
+      errors.push(`${file?.name || "Unnamed file"}: ${error}`);
+    } else if (mediaKind === "audio") {
+      accepted.push({ file, mediaKind, preserveOriginalAudio: true });
+    } else {
+      accepted.push({ file, mediaKind });
+    }
+  });
+  if (selectionTruncated) {
+    errors.push(`Only the first ${MAX_FILES_PER_SELECTION} files were checked. Select the remaining files separately.`);
+  }
+  return { accepted, errors };
+};
+
 export const sanitizeFileName = (fileName = "") =>
   fileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+
+export const getAvailableAttachmentFileName = (fileName, isInUse) => {
+  const dot = fileName.lastIndexOf(".");
+  const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
+  const extension = dot > 0 ? fileName.slice(dot) : "";
+  let candidate = fileName;
+  for (let number = 2; isInUse(candidate); number++) {
+    candidate = `${stem}-${number}${extension}`;
+  }
+  return candidate;
+};
 
 const isValidStoredFileName = (value) =>
   typeof value === "string" &&
@@ -206,6 +290,7 @@ export const getMediaKind = (contentType = "", fileName = "") => {
   if (contentType.startsWith("image/")) return "image";
   if (contentType.startsWith("video/")) return "video";
   if (contentType.startsWith("audio/")) return "audio";
+  if (contentType === "application/pdf") return "pdf";
 
   const extension = fileName.split(".").pop()?.toLowerCase();
 
@@ -224,11 +309,12 @@ export const getMediaKind = (contentType = "", fileName = "") => {
   return "file";
 };
 
-export const createAttachmentFromFile = (file, mediaKind) => ({
+export const createAttachmentFromFile = (file, mediaKind, preserveOriginalAudio = false) => ({
   clientKey: `attachment-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
   fileName: sanitizeFileName(file.name),
   byteSize: file.size,
   mediaKind,
+  preserveOriginalAudio,
   file,
   status: "pending",
   progress: 0,
@@ -329,6 +415,17 @@ export const resolveMessageAttachmentPreview = async ({
     loadAttachmentMetadata(cacheEntry, objectRef),
     loadAttachmentDownloadUrl(cacheEntry, objectRef),
   ]);
+
+  const contentType = metadata?.contentType || "";
+
+  if (contentType === "application/pdf") {
+    return createResolvedAttachment({
+      fileName,
+      metadata,
+      downloadUrl,
+    });
+  }
+
   const blob = await loadAttachmentBlob(cacheEntry, downloadUrl);
   const blobUrl = getAttachmentBlobUrl(cacheEntry, blob);
 
@@ -440,12 +537,16 @@ export const getCompletedAttachmentFileNamesForSave = (attachments = []) => {
 
 export const uploadAttachmentFile = async ({
   attachment,
+  signal,
   conversationId,
   messageId,
   onUpdate,
   onComplete,
   onDuplicate,
+  reserveFileName,
 }) => {
+  if (signal?.aborted) return;
+
   if (!attachment?.clientKey || !attachment.file || !conversationId || !messageId) {
     onUpdate?.(attachment?.clientKey, { status: "error" });
     return;
@@ -453,53 +554,71 @@ export const uploadAttachmentFile = async ({
 
   let fileToUpload = attachment.file;
 
-  try {
-    onUpdate?.(attachment.clientKey, { status: "compressing", progress: 0 });
-
-    const compressedMedia = await compressMedia(
-      attachment.file,
-      (compressionProgress) => {
-        const progress = Math.round(
-          Math.max(0, Math.min(1, compressionProgress)) * 40,
-        );
-
-        onUpdate?.(attachment.clientKey, {
-          status: "compressing",
-          progress,
-        });
-      },
-    );
-
-    if (compressedMedia instanceof File) {
-      fileToUpload = new File(
-        [compressedMedia],
-        sanitizeFileName(compressedMedia.name),
-        { type: compressedMedia.type || attachment.file.type },
-      );
-    } else {
-      fileToUpload = new File(
-        [compressedMedia],
-        getFileNameWithType(
-          attachment.fileName,
-          compressedMedia.type || attachment.file.type,
-        ),
-        { type: compressedMedia.type || attachment.file.type },
-      );
-    }
-
-    onUpdate?.(attachment.clientKey, {
-      file: fileToUpload,
-      fileName: fileToUpload.name,
-      byteSize: fileToUpload.size,
-      mediaKind: getMediaKind(fileToUpload.type, fileToUpload.name),
-    });
-  } catch (error) {
-    console.error("Attachment compression failed:", error);
+  const { mediaKind, error: validationError } = await validateAttachmentFile(
+    attachment.file, { importedAudio: attachment.preserveOriginalAudio },
+  );
+  if (signal?.aborted) return;
+  if (validationError) {
     onUpdate?.(attachment.clientKey, { status: "error" });
     return;
   }
 
-  const fileName = sanitizeFileName(fileToUpload.name);
+  // Imported audio keeps its original format. Recorded voice messages still
+  // use the existing compression profile.
+  const compressBeforeUpload = mediaKind !== "pdf" &&
+    !(mediaKind === "audio" && attachment.preserveOriginalAudio);
+  if (compressBeforeUpload) {
+    try {
+      onUpdate?.(attachment.clientKey, {
+        status: "compressing",
+        progress: 0,
+      });
+
+      const compressedMedia = await compressMedia(
+        attachment.file,
+        (compressionProgress) => {
+          if (signal?.aborted) return;
+          const progress = Math.round(
+            Math.max(0, Math.min(1, compressionProgress)) * 40,
+          );
+
+          onUpdate?.(attachment.clientKey, {
+            status: "compressing",
+            progress,
+          });
+        },
+        { signal },
+      );
+      if (signal?.aborted) return;
+
+      if (compressedMedia instanceof File) {
+        fileToUpload = new File(
+          [compressedMedia],
+          sanitizeFileName(compressedMedia.name),
+          { type: compressedMedia.type || attachment.file.type },
+        );
+      } else {
+        fileToUpload = new File(
+          [compressedMedia],
+          getFileNameWithType(
+            attachment.fileName,
+            compressedMedia.type || attachment.file.type,
+          ),
+          { type: compressedMedia.type || attachment.file.type },
+        );
+      }
+    } catch (error) {
+      if (signal?.aborted) return;
+      console.error("Attachment compression failed:", error);
+      onUpdate?.(attachment.clientKey, { status: "error" });
+      return;
+    }
+  }
+
+  if (signal?.aborted) return;
+
+  const proposedFileName = sanitizeFileName(fileToUpload.name);
+  const fileName = reserveFileName?.(proposedFileName) ?? proposedFileName;
   const objectPath = getMessageAttachmentObjectPath({
     conversationId,
     messageId,
@@ -511,27 +630,56 @@ export const uploadAttachmentFile = async ({
     return;
   }
 
+  if (fileName !== proposedFileName) {
+    fileToUpload = new File([fileToUpload], fileName, { type: fileToUpload.type });
+  }
+  if (compressBeforeUpload) {
+    onUpdate?.(attachment.clientKey, {
+      file: fileToUpload,
+      fileName,
+      byteSize: fileToUpload.size,
+      mediaKind: getMediaKind(fileToUpload.type, fileName),
+    });
+  }
+
   const objectRef = storageRef(storage, objectPath);
 
   const uploadMetadata = fileToUpload.type
     ? { contentType: fileToUpload.type }
     : undefined;
   const task = uploadBytesResumable(objectRef, fileToUpload, uploadMetadata);
+  const cancelUpload = () => task.cancel();
 
-  task.on(
+  signal?.addEventListener("abort", cancelUpload, { once: true });
+
+  if (signal?.aborted) {
+    task.cancel();
+  }
+
+  await new Promise((resolve) => {
+    task.on(
     "state_changed",
     (snapshot) => {
       const uploadProgress = snapshot.totalBytes
         ? snapshot.bytesTransferred / snapshot.totalBytes
         : 0;
-      const progress = Math.round(40 + uploadProgress * 60);
+      const start = compressBeforeUpload ? 40 : 0;
+      const progress = Math.round(start + uploadProgress * (100 - start));
       onUpdate?.(attachment.clientKey, { progress, status: "uploading" });
     },
     async (error) => {
+      signal?.removeEventListener("abort", cancelUpload);
+
+      if (signal?.aborted || error?.code === "storage/canceled") {
+        resolve();
+        return;
+      }
+
       if (error?.code === "storage/unauthorized") {
         try {
           await getMetadata(objectRef);
-          onDuplicate?.(fileName);
+          if (!signal?.aborted) onDuplicate?.(fileName);
+          resolve();
           return;
         } catch (metadataError) {
           if (metadataError?.code !== "storage/object-not-found") {
@@ -545,30 +693,61 @@ export const uploadAttachmentFile = async ({
 
       console.error("Attachment upload failed:", error);
       onUpdate?.(attachment.clientKey, { status: "error" });
+      resolve();
     },
     async () => {
-      const cacheEntry = getAttachmentCacheEntry(objectPath);
-      revokeAttachmentBlobUrl(cacheEntry);
-      cacheEntry.blob = fileToUpload;
-      cacheEntry.metadata = {
-        size: fileToUpload.size,
-        contentType: fileToUpload.type || "",
-      };
-
-      onUpdate?.(attachment.clientKey, {
-        fileName,
-        file: null,
-        status: "done",
-        progress: 100,
-        byteSize: fileToUpload.size,
-        mediaKind: getMediaKind(fileToUpload.type, fileName),
-      });
-
       try {
-        await onComplete?.(fileName);
-      } catch (error) {
-        console.error("Attachment completion handler failed:", error);
+        const cleanupCanceledUpload = async () => {
+          try {
+            await deleteObject(objectRef);
+          } catch (error) {
+            if (error?.code !== "storage/object-not-found") {
+              console.error("Failed to clean up canceled attachment:", error);
+            }
+          }
+        };
+
+        if (signal?.aborted) {
+          await cleanupCanceledUpload();
+          return;
+        }
+
+        const cacheEntry = getAttachmentCacheEntry(objectPath);
+        revokeAttachmentBlobUrl(cacheEntry);
+        cacheEntry.blob = fileToUpload;
+        cacheEntry.metadata = {
+          size: fileToUpload.size,
+          contentType: fileToUpload.type || "",
+        };
+
+        if (signal?.aborted) {
+          await cleanupCanceledUpload();
+          return;
+        }
+
+        onUpdate?.(attachment.clientKey, {
+          fileName,
+          file: null,
+          status: "done",
+          progress: 100,
+          byteSize: fileToUpload.size,
+          mediaKind: getMediaKind(fileToUpload.type, fileName),
+        });
+
+        try {
+          await onComplete?.(fileName);
+        } catch (error) {
+          console.error("Attachment completion handler failed:", error);
+        }
+
+        if (signal?.aborted) {
+          await cleanupCanceledUpload();
+        }
+      } finally {
+        signal?.removeEventListener("abort", cancelUpload);
+        resolve();
       }
     },
   );
+  });
 };
