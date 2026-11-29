@@ -12,16 +12,15 @@ import {
   FaInbox,
   FaBars,
   FaSignOutAlt,
+  FaUserPlus,
 } from "react-icons/fa";
-import { doc, getDoc } from "firebase/firestore";
 
-import { auth, db } from "../../app/firebaseConfig";
+import { auth } from "../../app/firebaseConfig";
 import { useUser } from "../../contexts/UserContext";
 import { useNavigation } from "../../contexts/NavigationContext";
 
 export default function NavBar() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(null);
 
   const router = useRouter();
   const pathname = usePathname();
@@ -42,20 +41,6 @@ export default function NavBar() {
     return () => {
       document.removeEventListener("pointerdown", handleOutside);
     };
-  }, []);
-
-  useEffect(() => {
-    const grabUser = async () => {
-      if (!auth.currentUser) return;
-
-      const userRef = doc(db, "users", auth.currentUser.uid);
-      const userSnapshot = await getDoc(userRef);
-      const userData = userSnapshot.data();
-
-      setIsAdmin(userData?.user_type === "admin");
-    };
-
-    grabUser();
   }, []);
 
   if (userType === null) return null;
@@ -98,12 +83,17 @@ export default function NavBar() {
     },
     { href: "/about", icon: <FaInfo />, label: "About" },
     { href: "/contact", icon: <FaEnvelopeOpenText />, label: "Contact" },
-    ...(isAdmin
+    ...(userType === "admin"
       ? [
           {
             href: "/admin",
             icon: <FaUserAlt className="h-4 w-4" />,
             label: "Admin",
+          },
+          {
+            href: "/create-child-profile",
+            icon: <FaUserPlus />,
+            label: "New child",
           },
         ]
       : []),
