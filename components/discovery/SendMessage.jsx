@@ -22,7 +22,10 @@ export default function SendMessage({ kid }) {
           const docRef = doc(db, "users", uid);
           const docSnap = await getDoc(docRef);
 
-          if (docSnap.exists()) {
+          if (
+            docSnap.exists() &&
+            docSnap.data().user_type !== "admin"
+          ) {
             setUserRef(docRef);
           }
         } else {
@@ -41,11 +44,13 @@ export default function SendMessage({ kid }) {
   }, [router]);
 
   const handleClick = async () => {
-
+    if (!userRef) return;
     createConnection(userRef, kid.ref).then((conversationsRef) => {
       router.push("/conversation/" + conversationsRef.id);
     });
   };
+
+  if (!userRef) return null;
 
   return (
     <div>
