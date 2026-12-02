@@ -11,6 +11,7 @@ import { createConnection } from "../../app/utils/conversationsFunctions";
 export default function SendMessage({ kid }) {
   const router = useRouter();
   const [userRef, setUserRef] = useState(null);
+  const [canInitiateConversation, setCanInitiateConversation] = useState(false);
 
   useEffect(() => {
     //This gets the penpal data
@@ -24,6 +25,9 @@ export default function SendMessage({ kid }) {
 
           if (docSnap.exists()) {
             setUserRef(docRef);
+            setCanInitiateConversation(
+              docSnap.data().user_type !== "admin"
+            );
           }
         } else {
           console.error("No user logged in");
@@ -41,11 +45,13 @@ export default function SendMessage({ kid }) {
   }, [router]);
 
   const handleClick = async () => {
-
+    if (!userRef || !canInitiateConversation) return;
     createConnection(userRef, kid.ref).then((conversationsRef) => {
       router.push("/conversation/" + conversationsRef.id);
     });
   };
+
+  if (!userRef || !canInitiateConversation) return null;
 
   return (
     <div>
