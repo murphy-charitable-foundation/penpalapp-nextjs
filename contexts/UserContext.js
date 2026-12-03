@@ -2,14 +2,24 @@
 
 import { createContext, useContext, useState, useEffect } from "react";
 import { onAuthStateChanged, signOut } from "firebase/auth";
-import { doc, getDoc, updateDoc, serverTimestamp } from "firebase/firestore";
+import {
+  doc,
+  getDoc,
+  getDocFromServer,
+  runTransaction,
+  serverTimestamp,
+} from "firebase/firestore";
 import { useRouter, usePathname } from "next/navigation";
 import { auth, db } from "../app/firebaseConfig";
 import { getUserPfp } from "../app/utils/avatarUtils";
 import LoadingSpinner from "../components/loading/LoadingSpinner";
 import { PUBLIC_PATHS } from "../app/utils/publicPaths";
 import PolicyConsentModal from "../components/general/PolicyConsentModal";
-import { POLICY_VERSIONS } from "../app/utils/policyVersions";
+import {
+  POLICY_VERSIONS,
+  comparePolicyVersions,
+  getPolicyConsentUpdate,
+} from "../app/utils/policyVersions";
 
 const UserContext = createContext();
 
@@ -30,17 +40,21 @@ export function UserProvider({ children }) {
 
   const isPublicPath = PUBLIC_PATHS.includes(pathname);
 
-  // Check whether the user has accepted the current policy versions.
+  // Check whether the user needs to accept a newer policy version.
   const needsPolicyConsent =
     !loading &&
     userDataStatus === "ready" &&
     !!user &&
     !!userData &&
     !isPublicPath &&
-    (userData.policyConsent?.privacyPolicyVersion !==
-      POLICY_VERSIONS.privacyPolicy ||
-      userData.policyConsent?.termsOfServiceVersion !==
-        POLICY_VERSIONS.termsOfService);
+    (comparePolicyVersions(
+      userData.policyConsent?.privacyPolicyVersion,
+      POLICY_VERSIONS.privacyPolicy,
+    ) < 0 ||
+      comparePolicyVersions(
+        userData.policyConsent?.termsOfServiceVersion,
+        POLICY_VERSIONS.termsOfService,
+      ) < 0);
 
   useEffect(() => {
     let active = true;
@@ -175,29 +189,67 @@ export function UserProvider({ children }) {
     }
   };
 
-  // Save the accepted policy versions to the user's Firestore document.
+  // Save policy consent without overwriting newer accepted versions.
   const handleAcceptPolicy = async () => {
     if (!userDocRef || !user) {
       throw new Error("User document is not available.");
     }
 
-    const policyConsent = {
-      privacyPolicyVersion: POLICY_VERSIONS.privacyPolicy,
-      termsOfServiceVersion: POLICY_VERSIONS.termsOfService,
-      acceptedAt: serverTimestamp(),
-    };
+    const uid = user.uid;
 
-    await updateDoc(userDocRef, {
-      policyConsent,
+    if (auth.currentUser?.uid !== uid || userDocRef.id !== uid) {
+      throw new Error("Authenticated user has changed.");
+    }
+
+    await runTransaction(db, async (transaction) => {
+      const userDoc = await transaction.get(userDocRef);
+
+      if (!userDoc.exists()) {
+        throw new Error("User document is not available.");
+      }
+
+      const existingConsent = userDoc.data().policyConsent || {};
+
+      const consentUpdate = getPolicyConsentUpdate(existingConsent);
+
+      // Do not overwrite newer or already accepted versions.
+      if (!consentUpdate) {
+        return;
+      }
+
+      if (auth.currentUser?.uid !== uid) {
+        throw new Error("Authenticated user has changed.");
+      }
+
+      transaction.update(userDocRef, {
+        policyConsent: {
+          ...consentUpdate,
+          acceptedAt: serverTimestamp(),
+        },
+      });
     });
 
-    setUserData((previousData) => ({
-      ...previousData,
-      policyConsent: {
-        ...policyConsent,
-        acceptedAt: new Date(),
-      },
-    }));
+    // Ensure the authenticated user has not changed.
+    if (auth.currentUser?.uid !== uid) return;
+
+    const updatedDoc = await getDocFromServer(userDocRef);
+
+    if (auth.currentUser?.uid !== uid) return;
+
+    if (!updatedDoc.exists()) {
+      throw new Error("User document is not available.");
+    }
+
+    setUserData((previousData) => {
+      if (!previousData || auth.currentUser?.uid !== uid) {
+        return previousData;
+      }
+
+      return {
+        ...previousData,
+        policyConsent: updatedDoc.data().policyConsent,
+      };
+    });
   };
 
   // Declining the updated policies ends the current session.
