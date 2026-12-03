@@ -9,6 +9,7 @@ import {
   query,
   setDoc,
   where,
+  serverTimestamp,
 } from "firebase/firestore";
 import { auth, db } from "../firebaseConfig";
 import Link from "next/link";
@@ -26,6 +27,7 @@ import { PageHeader } from "../../components/general/PageHeader";
 import { logButtonEvent, logError } from "../utils/analytics";
 import { usePageAnalytics } from "../useAnalytics";
 import { useUser } from "../../contexts/UserContext";
+import { POLICY_VERSIONS } from "../utils/policyVersions";
 
 export default function CreateAccount() {
   const [firstName, setFirstName] = useState("");
@@ -47,7 +49,7 @@ export default function CreateAccount() {
   const [showLeaveDialog, setShowLeaveDialog] = useState(false);
   const pendingNavRef = useRef(null);
 
-  const { user, userDocRef } = useUser();
+  const { user, userDocRef, refreshUserData } = useUser();
 
   usePageAnalytics("/create-acc");
 
@@ -137,6 +139,7 @@ export default function CreateAccount() {
       );
 
       // Create a document in Firestore in "users" collection with UID as the document key
+
       await setDoc(doc(db, "users", uid), {
         created_at: new Date(),
         first_name: firstName,
@@ -145,7 +148,14 @@ export default function CreateAccount() {
         connected_penpals: connectedPenpals,
         connected_penpals_count: connectedPenpals.length,
         user_type: "international_buddy",
+        policyConsent: {
+          privacyPolicyVersion: POLICY_VERSIONS.privacyPolicy,
+          termsOfServiceVersion: POLICY_VERSIONS.termsOfService,
+          acceptedAt: serverTimestamp(),
+        },
       });
+
+      await refreshUserData();
 
       localStorage.setItem("userFirstName", firstName);
       logButtonEvent("Create Account Button Clicked!", "/create-acc");
@@ -356,14 +366,15 @@ export default function CreateAccount() {
                     htmlFor="terms-check"
                     className="text-sm text-gray-900"
                   >
-                    See the{" "}
+                    I agree to the{" "}
                     <Link href="/terms-conditions" className="underline">
-                      terms and conditions
+                      Terms and Conditions
                     </Link>{" "}
-                    and{" "}
+                    and acknowledge the{" "}
                     <Link href="/privacy-policy" className="underline">
-                      privacy policy
+                      Privacy Policy
                     </Link>
+                    .
                   </label>
                 </div>
 

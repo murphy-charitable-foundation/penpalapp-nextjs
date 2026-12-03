@@ -8,7 +8,6 @@ export const PUBLIC_PATHS = [
   "/about",
   "/contact",
   "/donate",
-  "/welcome",
   "/privacy-policy",
   "/terms-conditions",
 ];
