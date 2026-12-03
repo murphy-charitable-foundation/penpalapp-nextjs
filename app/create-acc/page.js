@@ -49,7 +49,7 @@ export default function CreateAccount() {
   const [showLeaveDialog, setShowLeaveDialog] = useState(false);
   const pendingNavRef = useRef(null);
 
-  const { user, userDocRef } = useUser();
+  const { user, userDocRef, refreshUserData } = useUser();
 
   usePageAnalytics("/create-acc");
 
@@ -154,6 +154,8 @@ export default function CreateAccount() {
           acceptedAt: serverTimestamp(),
         },
       });
+
+      await refreshUserData();
 
       localStorage.setItem("userFirstName", firstName);
       logButtonEvent("Create Account Button Clicked!", "/create-acc");

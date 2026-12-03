@@ -92,10 +92,6 @@ export function UserProvider({ children }) {
             setProfileImage("");
             setDisplayName("");
             setUserDataStatus("missing");
-
-            if (!isPublicPath && pathname !== "/create-acc") {
-              router.push("/create-acc");
-            }
           }
         } catch (error) {
           if (!active || auth.currentUser?.uid !== authUser.uid) return;
@@ -120,10 +116,6 @@ export function UserProvider({ children }) {
         setDisplayName("");
         setUserDataStatus("missing");
         setLoading(false);
-
-        if (!isPublicPath) {
-          router.push("/login");
-        }
       }
     });
 
@@ -131,7 +123,57 @@ export function UserProvider({ children }) {
       active = false;
       unsubscribe();
     };
-  }, [pathname, router, isPublicPath]);
+  }, []);
+
+  // Handle route protection independently of authentication.
+  useEffect(() => {
+    if (loading || isPublicPath) return;
+
+    if (!user) {
+      router.replace("/login");
+      return;
+    }
+
+    if (userDataStatus === "missing") {
+      router.replace("/create-acc");
+    }
+  }, [loading, user, userDataStatus, isPublicPath, router]);
+
+  // Refresh account information after explicit profile updates.
+  const refreshUserData = async () => {
+    const currentUser = auth.currentUser;
+
+    if (!currentUser) {
+      throw new Error("No authenticated user.");
+    }
+
+    const currentUserDocRef = doc(db, "users", currentUser.uid);
+    const userDoc = await getDoc(currentUserDocRef);
+
+    if (!userDoc.exists()) {
+      throw new Error("User document is not available.");
+    }
+
+    const fetchedUserData = userDoc.data();
+
+    if (auth.currentUser?.uid !== currentUser.uid) return;
+
+    setUserDocRef(currentUserDocRef);
+    setUserData(fetchedUserData);
+    setUserType(fetchedUserData.user_type || "Unknown Type");
+    setDisplayName(fetchedUserData.first_name || "");
+    setUserDataStatus("ready");
+
+    try {
+      const pfp = await getUserPfp(currentUser.uid);
+
+      if (auth.currentUser?.uid === currentUser.uid) {
+        setProfileImage(pfp || "");
+      }
+    } catch (error) {
+      console.error("Error refreshing profile image:", error);
+    }
+  };
 
   // Save the accepted policy versions to the user's Firestore document.
   const handleAcceptPolicy = async () => {
@@ -172,9 +214,10 @@ export function UserProvider({ children }) {
     displayName,
     userDocRef,
     loading,
+    refreshUserData,
   };
 
-  if (!isPublicPath && loading) {
+  if (!isPublicPath && (loading || !user)) {
     return <LoadingSpinner />;
   }
 

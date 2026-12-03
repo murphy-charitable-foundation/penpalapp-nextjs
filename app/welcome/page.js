@@ -191,7 +191,7 @@ const COUNTRIES = [
 ];
 
 export default function Page() {
-  const { user, displayName } = useUser();
+  const { user, displayName, refreshUserData } = useUser();
   const { updateCachedUserLogin } = useCachedUserLogins();
   const router = useRouter();
   const dropdownRef = useRef(null);
@@ -217,17 +217,12 @@ export default function Page() {
 
     if (!normalizedSearch) return COUNTRIES;
 
-    return COUNTRIES.filter((c) =>
-      c.toLowerCase().includes(normalizedSearch)
-    );
+    return COUNTRIES.filter((c) => c.toLowerCase().includes(normalizedSearch));
   }, [search]);
 
   useEffect(() => {
     const handleClickOutside = (event) => {
-      if (
-        dropdownRef.current &&
-        !dropdownRef.current.contains(event.target)
-      ) {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
         setIsOpen(false);
       }
     };
@@ -270,12 +265,17 @@ export default function Page() {
 
     avatarUploadPromiseRef.current = new Promise(async (resolve) => {
       try {
-        const url = await uploadProfilePicture(user.uid, blob, () => {}, (error) => {
-          console.error("Profile image upload error", error);
-          setErrorMsg(
-            "Your profile photo could not be saved. You can still continue."
-          );
-        });
+        const url = await uploadProfilePicture(
+          user.uid,
+          blob,
+          () => {},
+          (error) => {
+            console.error("Profile image upload error", error);
+            setErrorMsg(
+              "Your profile photo could not be saved. You can still continue.",
+            );
+          },
+        );
 
         if (url) {
           try {
@@ -287,7 +287,7 @@ export default function Page() {
       } catch (error) {
         console.error("Profile image upload failed to start", error);
         setErrorMsg(
-          "Your profile photo could not be saved. You can still continue."
+          "Your profile photo could not be saved. You can still continue.",
         );
       } finally {
         setIsUploading(false);
@@ -306,13 +306,22 @@ export default function Page() {
   const finishOnboarding = async () => {
     const avatarUploadPromise = avatarUploadPromiseRef.current;
 
-    // Only show the original spinner AFTER the country step is done.
-    // If the avatar upload is still running, wait here before routing.
-    if (avatarUploadPromise && isUploading) {
-      setShowFinalSpinner(true);
+    if (avatarUploadPromise) {
+      if (isUploading) {
+        setShowFinalSpinner(true);
+      }
+
       await avatarUploadPromise;
     }
-    router.push("/inbox");  // change to discovery when we are ready to onboard new international buddy users
+
+    try {
+      await refreshUserData();
+      router.push("/inbox");
+    } catch (error) {
+      console.error("Failed to refresh account information:", error);
+      setErrorMsg("Could not refresh your account. Please try again.");
+      setShowFinalSpinner(false);
+    }
   };
 
   const handleCountryContinue = async () => {
@@ -506,8 +515,8 @@ export default function Page() {
                 </h1>
 
                 <p className="text-center pt-5 flex-1 leading-relaxed opacity-90">
-                  We are so happy to be here, thanks for your support. Now you are
-                  part of the family.
+                  We are so happy to be here, thanks for your support. Now you
+                  are part of the family.
                 </p>
 
                 {/* CTA */}

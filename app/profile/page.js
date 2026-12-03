@@ -69,7 +69,7 @@ export default function EditProfile() {
   const [tempBio, setTempBio] = useState("");
 
   const router = useRouter();
-  const { user, loading } = useUser();
+  const { user, loading, refreshUserData } = useUser();
   const { updateCachedUserLogin } = useCachedUserLogins();
   usePageAnalytics("/profile");
 
@@ -180,6 +180,7 @@ export default function EditProfile() {
       }
 
       setPhotoUri(url);
+      await refreshUserData();
       setShowAvatarModal(false);
       setDialogTitle("Success!");
       setDialogMessage("Profile photo updated successfully.");
@@ -220,6 +221,7 @@ export default function EditProfile() {
     try {
       setIsSaving(true);
       await setDoc(ref, payload, { merge: true });
+      await refreshUserData();
       setHasUnsavedChanges(false);
       setIsSaved(true);
       setDialogTitle("Congratulations!");
