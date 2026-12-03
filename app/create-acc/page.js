@@ -9,6 +9,7 @@ import {
   query,
   setDoc,
   where,
+  serverTimestamp,
 } from "firebase/firestore";
 import { auth, db } from "../firebaseConfig";
 import Link from "next/link";
@@ -150,7 +151,7 @@ export default function CreateAccount() {
         policyConsent: {
           privacyPolicyVersion: POLICY_VERSIONS.privacyPolicy,
           termsOfServiceVersion: POLICY_VERSIONS.termsOfService,
-          acceptedAt: new Date(),
+          acceptedAt: serverTimestamp(),
         },
       });
 
@@ -363,14 +364,15 @@ export default function CreateAccount() {
                     htmlFor="terms-check"
                     className="text-sm text-gray-900"
                   >
-                    See the{" "}
+                    I agree to the{" "}
                     <Link href="/terms-conditions" className="underline">
-                      terms and conditions
+                      Terms and Conditions
                     </Link>{" "}
-                    and{" "}
+                    and acknowledge the{" "}
                     <Link href="/privacy-policy" className="underline">
-                      privacy policy
+                      Privacy Policy
                     </Link>
+                    .
                   </label>
                 </div>
 
