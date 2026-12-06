@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createAttachmentSelection } from "../app/utils/attachmentSelection.js";
 
 const fixtures = new Map();
 const fixtureKey = Symbol.for("attachments.test.fixtures");
@@ -8,7 +9,7 @@ globalThis[fixtureKey] = fixtures;
 let nextFixture = 0;
 const dataModule = (source) => `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
 
-async function loadAttachments(t, state) {
+async function loadAttachments(t, state = {}) {
   const id = nextFixture++;
   fixtures.set(id, state);
   t.after(() => fixtures.delete(id));
@@ -30,12 +31,13 @@ async function loadAttachments(t, state) {
     assert(source.includes(target), `Expected dependency ${specifier}`);
     source = source.replace(target, `from ${JSON.stringify(replacement)}`);
   }
+  // Run the actual upload integration, substituting only external dependencies.
   return import(dataModule(source));
 }
 
 async function harness(
   t,
-  { preserveOriginal = false, signal, file, onComplete } = {},
+  { preserveOriginal = false, preserveOriginalAudio = false, signal, file, onComplete, reserveFileName } = {},
 ) {
   const original =
     file ??
@@ -80,13 +82,13 @@ async function harness(
       return preserveOriginal ? original : compressed;
     },
   };
-  // Run the actual upload integration, substituting only external dependencies.
-  const { uploadAttachmentFile } = await loadAttachments(t, state);
+  const { createAttachmentFromFile, uploadAttachmentFile } = await loadAttachments(t, state);
   const uploadPromise = uploadAttachmentFile({
     signal,
-    attachment: { clientKey: "attachment-test", file: original, fileName: original.name },
+    attachment: { ...createAttachmentFromFile(original, undefined, preserveOriginalAudio), clientKey: "attachment-test" },
     conversationId: "conversation-test",
     messageId: "message-test",
+    reserveFileName,
     onUpdate: (key, update) => {
       assert.equal(key, "attachment-test");
       observed.updates.push(update);
@@ -100,35 +102,36 @@ async function harness(
   return { original, compressed, observed, uploadPromise };
 }
 
-test("dropped attachments use the picker type and PDF safety checks", async (t) => {
-  const { validatePickedAttachment, MAX_PDF_SIZE_BYTES } = await loadAttachments(t, {});
+test("dropped attachments use the shared type and PDF safety checks", async (t) => {
+  const { validateAttachmentFiles, MAX_PDF_SIZE_BYTES } = await loadAttachments(t);
   const file = (contents, name, type) => new File([contents], name, { type });
-
-  assert.deepEqual(await validatePickedAttachment(file("image", "photo.jpg", "image/jpeg")), { mediaKind: "image" });
-  assert.deepEqual(await validatePickedAttachment(file("video", "clip.mov", "video/quicktime")), { mediaKind: "video" });
-  assert.deepEqual(await validatePickedAttachment(file("audio", "voice.webm", "audio/webm")), { mediaKind: "audio" });
-  assert.deepEqual(await validatePickedAttachment(file("audio", "voice.m4a", "audio/x-m4a")), { mediaKind: "audio" });
-  assert.deepEqual(await validatePickedAttachment(file("%PDF-1.7", "letter.pdf", "application/pdf")), { mediaKind: "pdf" });
-  assert.deepEqual(
-    await validatePickedAttachment({
-      type: "application/pdf",
-      size: MAX_PDF_SIZE_BYTES,
-      slice: () => new Blob(["%PDF-"]),
-    }),
-    { mediaKind: "pdf" },
-  );
-  assert.match((await validatePickedAttachment(file("not a PDF", "letter.pdf", "application/pdf"))).error, /valid PDF/);
-  assert.match((await validatePickedAttachment({ type: "application/pdf", size: MAX_PDF_SIZE_BYTES + 1 })).error, /25 MB/);
-  assert.match((await validatePickedAttachment(file("%PDF-1.7", "letter.pdf", ""))).error, /Only image, video, audio, and PDF/);
-  assert.match((await validatePickedAttachment(file("text", "voice.m4a", "text/plain"))).error, /Only image, video, audio, and PDF/);
+  const files = [
+    file("image", "photo.jpg", "image/jpeg"),
+    file("video", "clip.mov", "video/quicktime"),
+    file("audio", "voice.webm", "audio/webm"),
+    file("audio", "voice.m4a", "audio/x-m4a"),
+    file("%PDF-1.7", "letter.pdf", "application/pdf"),
+    { name: "limit.pdf", type: "application/pdf", size: MAX_PDF_SIZE_BYTES, slice: () => new Blob(["%PDF-"]) },
+    file("not a PDF", "invalid.pdf", "application/pdf"),
+    { name: "large.pdf", type: "application/pdf", size: MAX_PDF_SIZE_BYTES + 1 },
+    file("%PDF-1.7", "unknown.pdf", ""),
+    file("text", "voice.m4a", "text/plain"),
+  ];
+  const { accepted, errors } = await validateAttachmentFiles(files);
+  assert.deepEqual(accepted.map(({ mediaKind }) => mediaKind), ["image", "video", "audio", "audio", "pdf", "pdf"]);
+  assert.match(errors[0], /invalid\.pdf: .*valid PDF/);
+  assert.match(errors[1], /large\.pdf: .*25 MiB/);
+  assert.match(errors[2], /unknown\.pdf: .*Only image, video, audio, and PDF/);
+  assert.match(errors[3], /voice\.m4a: .*Only image, video, audio, and PDF/);
 });
 
-test("dropped M4A files with missing or generic MIME types are normalized for upload", async (t) => {
-  const { validatePickedAttachment } = await loadAttachments(t, {});
+test("M4A files with missing or generic MIME types are normalized for upload", async (t) => {
+  const { validateAttachmentFiles } = await loadAttachments(t);
   for (const type of ["", "application/octet-stream"]) {
     const original = new File(["audio"], "Voice.M4A", { type, lastModified: 123 });
-    const result = await validatePickedAttachment(original);
+    const { accepted: [result] } = await validateAttachmentFiles([original]);
     assert.equal(result.mediaKind, "audio");
+    assert.equal(result.preserveOriginalAudio, true);
     assert.equal(result.file.name, original.name);
     assert.equal(result.file.type, "audio/mp4");
     assert.equal(result.file.lastModified, original.lastModified);
@@ -137,7 +140,7 @@ test("dropped M4A files with missing or generic MIME types are normalized for up
 });
 
 test("file drops reject directories and unreadable entries without losing valid files", async (t) => {
-  const { getDroppedAttachmentFiles, isFileDrag } = await loadAttachments(t, {});
+  const { getDroppedAttachmentFiles, isFileDrag } = await loadAttachments(t);
   const file = new File(["photo"], "photo.png", { type: "image/png" });
   const transfer = {
     types: ["Files"],
@@ -155,34 +158,33 @@ test("file drops reject directories and unreadable entries without losing valid 
 });
 
 test("mixed file drops queue valid attachments and report each rejection", async (t) => {
-  const {
-    createAttachmentFromFile,
-    getDroppedAttachmentFiles,
-    queueValidatedAttachments,
-    validatePickedAttachment,
-  } = await loadAttachments(t, {});
-  const image = new File(["image"], "photo.png", { type: "image/png" });
-  const unsupported = new File(["text"], "notes.txt", { type: "text/plain" });
-  const audio = new File(["audio"], "voice.m4a");
-  const invalidPdf = new File(["not a PDF"], "invalid.pdf", { type: "application/pdf" });
+  const { createAttachmentFromFile, getDroppedAttachmentFiles, validateAttachmentFiles } = await loadAttachments(t);
+  const files = [
+    new File(["image"], "photo.png", { type: "image/png" }),
+    new File(["text"], "notes.txt", { type: "text/plain" }),
+    new File(["audio"], "voice.m4a"),
+    new File(["not a PDF"], "invalid.pdf", { type: "application/pdf" }),
+  ];
   const transfer = {
     types: ["Files"],
     items: [
-      ...[image, unsupported, audio, invalidPdf].map((file) => ({
-        kind: "file",
-        getAsFile: () => file,
-      })),
+      ...files.map((file) => ({ kind: "file", getAsFile: () => file })),
       { kind: "file", webkitGetAsEntry: () => ({ isDirectory: true }) },
       { kind: "file", getAsFile: () => null },
     ],
   };
-  const { files, rejected } = getDroppedAttachmentFiles(transfer);
-  const results = await Promise.all(files.map(validatePickedAttachment));
+  const dropped = getDroppedAttachmentFiles(transfer);
+  const selection = createAttachmentSelection(validateAttachmentFiles);
   const queue = [];
-  const errors = queueValidatedAttachments(files, results, rejected, ({ file, mediaKind }) => {
-    queue.push(createAttachmentFromFile(file, mediaKind));
+  let errors;
+  await selection.select(dropped.files, {
+    onAdd: ({ file, mediaKind, preserveOriginalAudio }) => {
+      queue.push(createAttachmentFromFile(file, mediaKind, preserveOriginalAudio));
+    },
+    onErrors: (validationErrors) => {
+      errors = [...(dropped.rejected ? ["Folders and unreadable files cannot be attached."] : []), ...validationErrors];
+    },
   });
-
   assert.deepEqual(queue.map(({ fileName, mediaKind, status }) => ({ fileName, mediaKind, status })), [
     { fileName: "photo.png", mediaKind: "image", status: "pending" },
     { fileName: "voice.m4a", mediaKind: "audio", status: "pending" },
@@ -193,6 +195,132 @@ test("mixed file drops queue valid attachments and report each rejection", async
     "notes.txt: Only image, video, audio, and PDF files can be attached.",
     "invalid.pdf: Please select a valid PDF file.",
   ]);
+});
+
+test("mixed selections keep valid files in order and report each rejection by name", async (t) => {
+  const { validateAttachmentFiles } = await loadAttachments(t);
+  const photo = new File(["photo"], "photo.jpg", { type: "image/jpeg" });
+  const video = new File(["video"], "clip.mov", { type: "video/quicktime" });
+  const song = new File(["song"], "audio.mp3", { type: "audio/mpeg" });
+  const pdf = new File(["%PDF-1.7"], "letter.pdf", { type: "application/pdf" });
+  const unreadable = new File(["%PDF-"], "offline.pdf", { type: "application/pdf" });
+  t.mock.method(unreadable, "slice", () => { throw new Error("File unavailable"); });
+
+  const result = await validateAttachmentFiles([
+    photo, unreadable, video, new File(["%PDF-"], "unknown.pdf"), song,
+    new File([], "empty.mp3", { type: "audio/mpeg" }), pdf,
+  ]);
+  assert.deepEqual(result.accepted, [
+    { file: photo, mediaKind: "image" }, { file: video, mediaKind: "video" },
+    { file: song, mediaKind: "audio", preserveOriginalAudio: true }, { file: pdf, mediaKind: "pdf" },
+  ]);
+  assert.equal(result.errors.length, 3);
+  assert.match(result.errors[0], /^offline\.pdf: .*valid PDF/);
+  assert.match(result.errors[1], /^unknown\.pdf: .*Only image, video, audio, and PDF/);
+  assert.match(result.errors[2], /^empty\.mp3: .*empty/);
+});
+
+test("a large selection validates only the first ten and reports overflow once", async (t) => {
+  const { validateAttachmentFiles } = await loadAttachments(t);
+  const pdf = new File(["%PDF-"], "letter.pdf", { type: "application/pdf" });
+  const reads = t.mock.method(pdf, "slice");
+  const tenFiles = Array(10).fill(pdf);
+  assert.deepEqual((await validateAttachmentFiles(tenFiles)).errors, []);
+  assert.equal(reads.mock.callCount(), 10);
+
+  let enumerated = 0;
+  function* largeSelection() {
+    for (let i = 0; i < 100000; i++) {
+      enumerated++;
+      yield pdf;
+    }
+  }
+  const { accepted, errors } = await validateAttachmentFiles(largeSelection());
+  assert.equal(accepted.length, 10);
+  assert.equal(enumerated, 11);
+  assert.equal(reads.mock.callCount(), 20);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /first 10 files.*remaining files separately/);
+});
+
+test("the composer queues and saves only supported files from a mixed selection", async (t) => {
+  const paths = [];
+  const { validateAttachmentFiles, createAttachmentFromFile, uploadAttachmentFile,
+    getCompletedAttachmentFileNamesForSave } = await loadAttachments(t, {
+    ref: (_storage, path) => path,
+    uploadBytesResumable: (path) => ({
+      on: (_event, _progress, _error, complete) => {
+        paths.push(path);
+        complete();
+      },
+    }),
+  });
+  const selection = createAttachmentSelection(validateAttachmentFiles);
+  const queue = [];
+  const uploads = [];
+  let rejected;
+
+  await selection.select([
+    new File(["%PDF-1.7"], "letter.pdf", { type: "application/pdf" }),
+    new File(["hello"], "message.txt", { type: "text/plain" }),
+    new File(["sound"], "voice.m4a", { type: "audio/mp4" }),
+    new File(["broken"], "bad.pdf", { type: "application/pdf" }),
+  ], {
+    onErrors: (errors) => { rejected = errors; },
+    onAdd: ({ file, mediaKind, preserveOriginalAudio }) => {
+      const attachment = createAttachmentFromFile(file, mediaKind, preserveOriginalAudio);
+      queue.push(attachment);
+      uploads.push(uploadAttachmentFile({
+        attachment, conversationId: "chat", messageId: "draft",
+        onUpdate: (_key, update) => Object.assign(attachment, update),
+      }));
+    },
+  });
+  await Promise.all(uploads);
+
+  assert.deepEqual(rejected.map((error) => error.split(":")[0]), ["message.txt", "bad.pdf"]);
+  assert.deepEqual(getCompletedAttachmentFileNamesForSave(queue), ["letter.pdf", "voice.m4a"]);
+  assert.deepEqual(paths.sort(), ["letter.pdf", "voice.m4a"].map((name) =>
+    `conversations/chat/messages/draft/${name}`));
+});
+
+test("PDF and selected audio enforce the 25 MiB boundary and PDF signature", async (t) => {
+  const { validateAttachmentFiles } = await loadAttachments(t);
+  const limit = 25 * 1024 * 1024;
+  const audio = { name: "a.m4a", type: "audio/mp4", size: limit };
+  const pdf = { name: "b.pdf", type: "application/pdf", size: limit, slice: () => new Blob(["%PDF-"]) };
+  const { accepted, errors } = await validateAttachmentFiles([
+    audio, { ...audio, size: limit + 1 }, pdf, { ...pdf, size: limit + 1 },
+    new File(["Other content"], "fake.pdf", { type: "application/pdf" }),
+  ]);
+  assert.deepEqual(accepted.map(({ file }) => file), [audio, pdf]);
+  assert.equal(errors.length, 3);
+  assert.match(errors[0], /a\.m4a: .*25 MiB/);
+  assert.match(errors[1], /b\.pdf: .*25 MiB/);
+  assert.match(errors[2], /fake\.pdf: .*valid PDF/);
+});
+
+test("selected audio keeps its original bytes, filename and audio playback metadata", async (t) => {
+  const voice = new File([new Uint8Array(600 * 1024)], "My song.m4a", { type: "audio/mp4" });
+  const { validateAttachmentFiles } = await loadAttachments(t);
+  const { accepted: [selected] } = await validateAttachmentFiles([voice]);
+  const { observed, uploadPromise } = await harness(t, selected);
+  assert.deepEqual(observed.sequence, ["upload"]);
+  assert.equal(observed.uploads[0].file, voice);
+  assert.deepEqual(observed.uploads[0].metadata, { contentType: "audio/mp4" });
+  await observed.complete();
+  await uploadPromise;
+  assert.deepEqual(observed.completed, ["My_song.m4a"]);
+  assert.equal(observed.updates.at(-1).mediaKind, "audio");
+});
+
+test("recorded audio keeps its compression path", async (t) => {
+  const file = new File(["voice"], "voice.webm", { type: "audio/webm;codecs=opus" });
+  const { observed, uploadPromise } = await harness(t, { file, preserveOriginal: true });
+  assert.deepEqual(observed.sequence, ["compress", "upload"]);
+  await observed.complete();
+  await uploadPromise;
+  assert.equal(observed.updates.at(-1).mediaKind, "audio");
 });
 
 test("compressed video uploads send one MP4 and complete normally", async (t) => {
@@ -216,6 +344,62 @@ test("compressed video uploads send one MP4 and complete normally", async (t) =>
   assert.equal(observed.uploads.length, 1);
 });
 
+test("two converted videos keep distinct storage and saved names alongside an existing attachment", async (t) => {
+  const {
+    getAvailableAttachmentFileName, getCachedAttachmentQueue, getCompletedAttachmentFileNamesForSave,
+  } = await loadAttachments(t);
+  const saved = getCachedAttachmentQueue({
+    conversationId: "conversation-test", messageId: "message-test", fileNames: ["holiday.mp4"],
+  });
+  const inUse = new Set(saved.map((item) => item.fileName));
+  const reserveFileName = (name) => {
+    const available = getAvailableAttachmentFileName(name, (candidate) => inUse.has(candidate));
+    inUse.add(available);
+    return available;
+  };
+
+  const runs = await Promise.all([
+    harness(t, { file: new File(["mov"], "holiday.mov", { type: "video/quicktime" }), reserveFileName }),
+    harness(t, { file: new File(["webm"], "holiday.webm", { type: "video/webm" }), reserveFileName }),
+  ]);
+  const completed = [];
+  for (const { observed, uploadPromise } of runs) {
+    const [{ file, ref }] = observed.uploads;
+    assert.equal(ref.fullPath, `conversations/conversation-test/messages/message-test/${file.name}`);
+    assert.equal(observed.updates.find((item) => item.file)?.fileName, file.name);
+    await observed.complete();
+    await uploadPromise;
+    assert.deepEqual(observed.completed, [file.name]);
+    completed.push(observed.updates.at(-1));
+  }
+  assert.deepEqual(getCompletedAttachmentFileNamesForSave([...saved, ...completed]).sort(), [
+    "holiday-2.mp4", "holiday-3.mp4", "holiday.mp4",
+  ]);
+});
+
+test("removing an attachment during compression cannot reserve a filename or start an upload", async (t) => {
+  const controller = new AbortController();
+  const { createAttachmentFromFile, uploadAttachmentFile } = await loadAttachments(t, {
+    compressMedia: async (_file, reportProgress, { signal }) => {
+      assert.equal(signal, controller.signal);
+      controller.abort();
+      reportProgress(1);
+      return new Blob(["compressed"], { type: "video/mp4" });
+    },
+  });
+  const updates = [];
+  await uploadAttachmentFile({
+    attachment: createAttachmentFromFile(new File(["mov"], "clip.mov", { type: "video/quicktime" })),
+    conversationId: "conversation-test",
+    messageId: "message-test",
+    signal: controller.signal,
+    reserveFileName: () => assert.fail("Canceled file reserved a storage name"),
+    onComplete: () => assert.fail("Canceled file completed"),
+    onUpdate: (_key, update) => updates.push(update),
+  });
+  assert.deepEqual(updates, [{ status: "compressing", progress: 0 }]);
+});
+
 test("skipped video compression uploads the original MOV and completes normally", async (t) => {
   const { original, observed, uploadPromise } = await harness(t, { preserveOriginal: true });
   assert.equal(observed.uploads.length, 1);
@@ -234,22 +418,6 @@ test("skipped video compression uploads the original MOV and completes normally"
   assert.equal(observed.updates.at(-1).status, "done");
   assert.equal(observed.updates.at(-1).progress, 100);
   assert.equal(observed.uploads.length, 1);
-});
-
-test("dropped M4A with no MIME type uploads as audio", async (t) => {
-  const { validatePickedAttachment } = await loadAttachments(t, {});
-  const original = new File(["audio"], "voice.m4a");
-  const { file } = await validatePickedAttachment(original);
-  const { observed, uploadPromise } = await harness(t, { file, preserveOriginal: true });
-
-  assert.equal(observed.uploads.length, 1);
-  assert.equal(observed.uploads[0].file.name, "voice.m4a");
-  assert.deepEqual(observed.uploads[0].metadata, { contentType: "audio/mp4" });
-  await observed.complete();
-  await uploadPromise;
-  assert.deepEqual(observed.completed, ["voice.m4a"]);
-  assert.equal(observed.updates.at(-1).mediaKind, "audio");
-  assert.equal(observed.updates.at(-1).status, "done");
 });
 
 test("PDF uploads bypass compression and preserve PDF metadata", async (t) => {
@@ -272,7 +440,7 @@ test("PDF uploads bypass compression and preserve PDF metadata", async (t) => {
 
   observed.progress({ bytesTransferred: 4, totalBytes: 8 });
   assert.deepEqual(observed.updates.at(-1), {
-    progress: 70,
+    progress: 50,
     status: "uploading",
   });
   await observed.complete();
