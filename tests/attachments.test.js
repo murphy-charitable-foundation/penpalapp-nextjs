@@ -102,6 +102,101 @@ async function harness(
   return { original, compressed, observed, uploadPromise };
 }
 
+test("dropped attachments use the shared type and PDF safety checks", async (t) => {
+  const { validateAttachmentFiles, MAX_PDF_SIZE_BYTES } = await loadAttachments(t);
+  const file = (contents, name, type) => new File([contents], name, { type });
+  const files = [
+    file("image", "photo.jpg", "image/jpeg"),
+    file("video", "clip.mov", "video/quicktime"),
+    file("audio", "voice.webm", "audio/webm"),
+    file("audio", "voice.m4a", "audio/x-m4a"),
+    file("%PDF-1.7", "letter.pdf", "application/pdf"),
+    { name: "limit.pdf", type: "application/pdf", size: MAX_PDF_SIZE_BYTES, slice: () => new Blob(["%PDF-"]) },
+    file("not a PDF", "invalid.pdf", "application/pdf"),
+    { name: "large.pdf", type: "application/pdf", size: MAX_PDF_SIZE_BYTES + 1 },
+    file("%PDF-1.7", "unknown.pdf", ""),
+    file("text", "voice.m4a", "text/plain"),
+  ];
+  const { accepted, errors } = await validateAttachmentFiles(files);
+  assert.deepEqual(accepted.map(({ mediaKind }) => mediaKind), ["image", "video", "audio", "audio", "pdf", "pdf"]);
+  assert.match(errors[0], /invalid\.pdf: .*valid PDF/);
+  assert.match(errors[1], /large\.pdf: .*25 MiB/);
+  assert.match(errors[2], /unknown\.pdf: .*Only image, video, audio, and PDF/);
+  assert.match(errors[3], /voice\.m4a: .*Only image, video, audio, and PDF/);
+});
+
+test("M4A files with missing or generic MIME types are normalized for upload", async (t) => {
+  const { validateAttachmentFiles } = await loadAttachments(t);
+  for (const type of ["", "application/octet-stream"]) {
+    const original = new File(["audio"], "Voice.M4A", { type, lastModified: 123 });
+    const { accepted: [result] } = await validateAttachmentFiles([original]);
+    assert.equal(result.mediaKind, "audio");
+    assert.equal(result.preserveOriginalAudio, true);
+    assert.equal(result.file.name, original.name);
+    assert.equal(result.file.type, "audio/mp4");
+    assert.equal(result.file.lastModified, original.lastModified);
+    assert.equal(await result.file.text(), await original.text());
+  }
+});
+
+test("file drops reject directories and unreadable entries without losing valid files", async (t) => {
+  const { getDroppedAttachmentFiles, isFileDrag } = await loadAttachments(t);
+  const file = new File(["photo"], "photo.png", { type: "image/png" });
+  const transfer = {
+    types: ["Files"],
+    items: [
+      { kind: "file", webkitGetAsEntry: () => ({ isDirectory: true }), getAsFile: () => file },
+      { kind: "file", getAsFile: () => null },
+      { kind: "file", getAsFile: () => file },
+      { kind: "string" },
+    ],
+  };
+  assert.equal(isFileDrag(transfer), true);
+  assert.equal(isFileDrag({ types: ["text/plain"] }), false);
+  assert.deepEqual(getDroppedAttachmentFiles(transfer), { files: [file], rejected: true });
+  assert.deepEqual(getDroppedAttachmentFiles({ files: [file] }), { files: [file], rejected: false });
+});
+
+test("mixed file drops queue valid attachments and report each rejection", async (t) => {
+  const { createAttachmentFromFile, getDroppedAttachmentFiles, validateAttachmentFiles } = await loadAttachments(t);
+  const files = [
+    new File(["image"], "photo.png", { type: "image/png" }),
+    new File(["text"], "notes.txt", { type: "text/plain" }),
+    new File(["audio"], "voice.m4a"),
+    new File(["not a PDF"], "invalid.pdf", { type: "application/pdf" }),
+  ];
+  const transfer = {
+    types: ["Files"],
+    items: [
+      ...files.map((file) => ({ kind: "file", getAsFile: () => file })),
+      { kind: "file", webkitGetAsEntry: () => ({ isDirectory: true }) },
+      { kind: "file", getAsFile: () => null },
+    ],
+  };
+  const dropped = getDroppedAttachmentFiles(transfer);
+  const selection = createAttachmentSelection(validateAttachmentFiles);
+  const queue = [];
+  let errors;
+  await selection.select(dropped.files, {
+    onAdd: ({ file, mediaKind, preserveOriginalAudio }) => {
+      queue.push(createAttachmentFromFile(file, mediaKind, preserveOriginalAudio));
+    },
+    onErrors: (validationErrors) => {
+      errors = [...(dropped.rejected ? ["Folders and unreadable files cannot be attached."] : []), ...validationErrors];
+    },
+  });
+  assert.deepEqual(queue.map(({ fileName, mediaKind, status }) => ({ fileName, mediaKind, status })), [
+    { fileName: "photo.png", mediaKind: "image", status: "pending" },
+    { fileName: "voice.m4a", mediaKind: "audio", status: "pending" },
+  ]);
+  assert.equal(queue[1].file.type, "audio/mp4");
+  assert.deepEqual(errors, [
+    "Folders and unreadable files cannot be attached.",
+    "notes.txt: Only image, video, audio, and PDF files can be attached.",
+    "invalid.pdf: Please select a valid PDF file.",
+  ]);
+});
+
 test("mixed selections keep valid files in order and report each rejection by name", async (t) => {
   const { validateAttachmentFiles } = await loadAttachments(t);
   const photo = new File(["photo"], "photo.jpg", { type: "image/jpeg" });

@@ -193,8 +193,7 @@ export const isValidPdfFile = async (file) => {
   }
 };
 
-// File.type determines what can enter the queue. The extension fallback in
-// getMediaKind is only for displaying previously stored attachments.
+// The extension fallback in getMediaKind is only for previously stored files.
 const validateAttachmentFile = async (file, { importedAudio }) => {
   if (!file?.size) return { error: "This file is empty." };
   const mediaKind = getMediaKind(file.type);
@@ -226,12 +225,19 @@ export const validateAttachmentFiles = async (files) => {
     selected.push(file);
   }
   const results = await Promise.all(
-    selected.map((file) => validateAttachmentFile(file, { importedAudio: true })),
+    selected.map((file) => {
+      if (
+        (file?.type === "" || file?.type === "application/octet-stream") &&
+        /\.m4a$/i.test(file.name)
+      ) {
+        file = new File([file], file.name, { type: "audio/mp4", lastModified: file.lastModified });
+      }
+      return validateAttachmentFile(file, { importedAudio: true }).then((result) => ({ ...result, file }));
+    }),
   );
   const accepted = [];
   const errors = [];
-  results.forEach(({ mediaKind, error }, index) => {
-    const file = selected[index];
+  results.forEach(({ mediaKind, error, file }) => {
     if (error) {
       errors.push(`${file?.name || "Unnamed file"}: ${error}`);
     } else if (mediaKind === "audio") {
@@ -244,6 +250,30 @@ export const validateAttachmentFiles = async (files) => {
     errors.push(`Only the first ${MAX_FILES_PER_SELECTION} files were checked. Select the remaining files separately.`);
   }
   return { accepted, errors };
+};
+
+export const isFileDrag = (dataTransfer) =>
+  Array.from(dataTransfer?.types || []).includes("Files");
+
+export const getDroppedAttachmentFiles = (dataTransfer) => {
+  const items = Array.from(dataTransfer?.items || []);
+  if (!items.length) {
+    return { files: Array.from(dataTransfer?.files || []), rejected: false };
+  }
+
+  const files = [];
+  let rejected = false;
+  for (const item of items) {
+    if (item.kind !== "file") continue;
+    if (item.webkitGetAsEntry?.()?.isDirectory) {
+      rejected = true;
+      continue;
+    }
+    const file = item.getAsFile();
+    if (file) files.push(file);
+    else rejected = true;
+  }
+  return { files, rejected };
 };
 
 export const sanitizeFileName = (fileName = "") =>
