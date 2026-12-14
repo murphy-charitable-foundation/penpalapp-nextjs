@@ -130,7 +130,7 @@ function Conversation({ id, user }) {
   const [isLoading, setIsLoading] = useState(true);
   const [isSending, setIsSending] = useState(false);
   const [showCloseDialog, setShowCloseDialog] = useState(false);
-  const [selectedMessageId, setSelectedMessageId] = useState(null);
+  const [selectedMessageIds, setSelectedMessageIds] = useState([]);
   const [isEditing, setIsEditing] = useState(false);
 
   const [isSendButtonDisabled, setIsSendButtonDisabled] = useState(false);
@@ -872,7 +872,7 @@ function Conversation({ id, user }) {
       setEditingMessageOriginalContent("");
       setAttachmentErrors([]);
       setQueuedAttachmentDeletes([]);
-      setSelectedMessageId(null);
+      setSelectedMessageIds([]);
 
       setAllMessages((prev) => {
         return prev.map((msg) => {
@@ -1052,7 +1052,7 @@ function Conversation({ id, user }) {
         setQueuedAttachmentDeletes([]);
         setIsEditing(false);
         setHasDraftContent(false);
-        setSelectedMessageId(null);
+        setSelectedMessageIds([]);
         clearPendingAttachments();
         router.push("/inbox");
       }
@@ -1088,7 +1088,7 @@ function Conversation({ id, user }) {
       setQueuedAttachmentDeletes([]);
       setIsEditing(false);
       setHasDraftContent(false);
-      setSelectedMessageId(null);
+      setSelectedMessageIds([]);
     }
 
     clearPendingAttachments();
@@ -1148,7 +1148,7 @@ function Conversation({ id, user }) {
     setHasDraftContent(
       Boolean(message.content?.trim()) || cachedAttachments.length > 0,
     );
-    setSelectedMessageId(null);
+    setSelectedMessageIds([]);
 
     setTimeout(() => {
       textAreaRef.current?.focus();
@@ -1269,7 +1269,7 @@ function Conversation({ id, user }) {
       setEditingMessageOriginalContent("");
 
       setShowCloseDialog(false);
-      setSelectedMessageId(null);
+      setSelectedMessageIds([]);
       setIsEditing(false);
 
       setIsSending(false);
@@ -1504,7 +1504,11 @@ function Conversation({ id, user }) {
   }
 
   const selectMessage = (messageId) => {
-    setSelectedMessageId(messageId === selectedMessageId ? null : messageId);
+    setSelectedMessageIds((selectedIds) =>
+      selectedIds.includes(messageId)
+        ? selectedIds.filter((selectedId) => selectedId !== messageId)
+        : [...selectedIds, messageId],
+    );
   };
 
   const truncateMessage = (message) => {
@@ -1650,7 +1654,7 @@ function Conversation({ id, user }) {
 
                 setEditingMessageId(null);
                 setEditingMessageOriginalContent("");
-                setSelectedMessageId(null);
+                setSelectedMessageIds([]);
               })}
               className="text-amber-600 hover:text-amber-800 text-sm underline shrink-0 whitespace-nowrap disabled:opacity-50"
             >
@@ -1664,7 +1668,7 @@ function Conversation({ id, user }) {
         <div className="flex-1 overflow-y-auto bg-gray-100">
           {allMessages.map((message, index) => {
             const messageId = message.id;
-            const isSelected = selectedMessageId === messageId;
+            const isSelected = selectedMessageIds.includes(messageId);
             const isSenderUser = message.sent_by?.id === user?.uid;
             const sender = recipients.find(
               (recipient) => recipient.id === message.sent_by?.id,
