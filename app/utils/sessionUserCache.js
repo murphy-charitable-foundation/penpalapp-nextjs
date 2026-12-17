@@ -21,6 +21,9 @@ import { encryptData, decryptData } from './cacheCrypto';
 /** Build a per-user storage key so different accounts never collide. */
 const storageKey = (uid) => `cached-user-${uid}`;
 
+// Track pending writes so clearing the cache invalidates them.
+const pendingWrites = new Map();
+
 /** How long a cached entry is considered fresh (5 minutes). */
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -94,9 +97,12 @@ export const setCachedUser = async (
   user,
   isRequestValid = () => true
 ) => {
-  try {
-    if (!uid || !isRequestValid()) return;
+  if (!uid || !isRequestValid()) return;
 
+  const token = Symbol();
+  pendingWrites.set(uid, token);
+
+  try {
     const envelope = {
       user,
       cachedAt: Date.now(),
@@ -104,7 +110,9 @@ export const setCachedUser = async (
 
     const encrypted = await encryptData(envelope, uid);
 
-    if (!isRequestValid()) return;
+    if (!isRequestValid() || pendingWrites.get(uid) !== token) {
+      return;
+    }
 
     localStorage.setItem(
       storageKey(uid),
@@ -113,6 +121,10 @@ export const setCachedUser = async (
   } catch {
     // Encryption or storage may be unavailable.
     // Continue without caching.
+  } finally {
+    if (pendingWrites.get(uid) === token) {
+      pendingWrites.delete(uid);
+    }
   }
 };
 
@@ -124,6 +136,7 @@ export const setCachedUser = async (
 export const clearCachedUser = (uid) => {
   try {
     if (!uid) return;
+    pendingWrites.delete(uid);
     localStorage.removeItem(storageKey(uid));
   } catch {
     // Fail silently.
@@ -133,6 +146,8 @@ export const clearCachedUser = (uid) => {
 /** Remove all cached user entries without touching unrelated storage. */
 export const clearAllCachedUsers = () => {
   try {
+    pendingWrites.clear();
+
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const key = localStorage.key(i);
 
