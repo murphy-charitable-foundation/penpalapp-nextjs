@@ -2,15 +2,8 @@
 
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import {
-  collection,
-  doc,
-  getDocs,
-  query,
-  setDoc,
-  where,
-} from "firebase/firestore";
-import { auth, db } from "../firebaseConfig";
+import { auth } from "../firebaseConfig";
+import { createBuddyProfile } from "../utils/conversationsFunctions";
 import Link from "next/link";
 import Image from "next/image";
 import { updatePassword, signOut } from "firebase/auth";
@@ -104,8 +97,6 @@ export default function CreateAccount() {
         throw new Error("Form validation error(s)");
       }
 
-      console.log(`user is :${user}`);
-      const uid = user.uid;
       try {
         await updatePassword(user, password);
       } catch (error) {
@@ -125,26 +116,10 @@ export default function CreateAccount() {
         }
       }
 
-      // Find any existing users who already have this user in their connected_penpals list
-      const matchingUsersSnap = await getDocs(
-        query(
-          collection(db, "users"),
-          where("connected_penpals", "array-contains", userDocRef),
-        ),
-      );
-      const connectedPenpals = matchingUsersSnap.docs.map((userDoc) =>
-        doc(db, "users", userDoc.id),
-      );
-
-      // Create a document in Firestore in "users" collection with UID as the document key
-      await setDoc(doc(db, "users", uid), {
-        created_at: new Date(),
+      await createBuddyProfile(userDocRef, {
         first_name: firstName,
         last_name: lastName,
         birthday,
-        connected_penpals: connectedPenpals,
-        connected_penpals_count: connectedPenpals.length,
-        user_type: "international_buddy",
       });
 
       localStorage.setItem("userFirstName", firstName);

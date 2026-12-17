@@ -56,27 +56,10 @@ SMTP rejections remain `retryable` on the next run.
 
 ## Access and validation
 
-The [Firestore rules](../firestore.rules) deny client reads and writes to every
-`dormantReminderDeliveries/{deliveryId}` document, including requests from
-signed-in app admins. The reminder API uses the Admin SDK with server IAM
-permissions. Journal entries are top-level documents. The recursive rules for
-the admin inbox match documents in collections named `messages` and do not
-grant access to journal entries.
+The reminder API uses the Admin SDK to access the delivery journal.
+Keep journal entries inaccessible to all clients, including signed-in app admins.
 
-The default Firestore databases in dev and production use the same rules file.
-Deploy future rules changes to dev first, then production.
-
-```sh
-firebase deploy --only firestore:rules --project penpalmagicapp-dev
-firebase deploy --only firestore:rules --project penpalmagicapp
-```
-
-When changing wildcard rules, test `get`, `list`, `create`, `update`, and
-`delete` on a journal entry as a guest, a member, and an app admin. All 15
-cases should be denied. Also verify that an app admin can still list messages
-for moderation. Firestore grants access if any matching rule allows it.
-
-Run `npm run test:media` to execute the production worker, result handler,
+Run `npm test` to execute the production worker, result handler,
 delivery helper, API route, storage wrapper, and content-report tests. This command
 includes both `.test.js` and `.test.mjs` files and is used by the Node 22 CI job.
 Tests replace external boundaries with controlled fakes; they send no real

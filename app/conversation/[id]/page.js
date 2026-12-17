@@ -6,6 +6,7 @@ import {
   collection,
   doc,
   getDoc,
+  serverTimestamp,
   updateDoc,
   setDoc,
   query,
@@ -552,33 +553,49 @@ export default function Page(props) {
       return;
     }
 
-    const att = attachmentToDelete;
-    const remainingAttachments = pendingAttachments.filter(
-      (item) => item.clientKey !== att.clientKey,
-    );
-
-    // Remove from pending UI immediately
-    removeAttachment(att.clientKey);
-
     try {
-      if (editingMessageId) {
-        setQueuedAttachmentDeletes((current) => [...current, att.fileName]);
-        const hasContent = Boolean(messageContent.trim());
-        setHasDraftContent(hasContent || remainingAttachments.length > 0);
-      } else {
-        const savedDraft = await saveDraft(messageContent, remainingAttachments);
-        const draftMessageId = savedDraft?.id || draft?.id;
+      const att = pendingAttachmentsRef.current.find(
+        (item) => item.clientKey === attachmentToDelete.clientKey,
+      );
+      if (!att || isSending) return;
 
-        if (draftMessageId) {
-          await deleteMessageAttachment({
-            conversationId: id,
-            messageId: draftMessageId,
-            fileName: att.fileName,
-          });
+      if (editingMessageId || att.status !== "done") {
+        // Edits defer deletion until submission. In-flight uploads own cancellation.
+        removeAttachment(att.clientKey);
+        if (editingMessageId) {
+          setQueuedAttachmentDeletes((current) => [...current, att.fileName]);
         }
+        const hasContent =
+          Boolean(messageContent.trim()) || pendingAttachmentsRef.current.length > 0;
+        setHasDraftContent(hasContent);
+        if (!hasContent && !editingMessageId) setIsEditing(false);
+        return;
       }
+
+      // Leave the file in the composer and Storage until Firestore confirms
+      // the change to this specific draft. Other uploads may finish in the queue.
+      const draftId = draftRef.current?.id;
+      if (!draftId) return;
+      const savedDraft = await saveDraft(
+        messageContent,
+        () => pendingAttachmentsRef.current.filter(
+          (item) => item.clientKey !== att.clientKey,
+        ),
+        draftId,
+      );
+      if (savedDraft?.id !== draftId || draftRef.current?.id !== draftId) return;
+
+      removeAttachment(att.clientKey);
+      await deleteMessageAttachment({
+        conversationId: id,
+        messageId: draftId,
+        fileName: att.fileName,
+      });
     } catch (error) {
       console.error("Error during attachment deletion:", error);
+      if (error?.code === "storage/unauthorized") {
+        alert("The attachment was removed from the draft, but permission to delete the stored file was denied.");
+      }
     } finally {
       setAttachmentToDelete(null);
       setShowAttachmentDeleteDialog(false);
@@ -633,20 +650,21 @@ export default function Page(props) {
       const trimmedContent = getMessageContentForSave(content);
       const currentTime = new Date();
 
-      const baseDraftData = {
+      const draftData = {
         sent_by: messageUserRef,
         content: trimmedContent,
         status: "draft",
-        drafted_at: currentTime,
+        drafted_at: serverTimestamp(),
         unread: true,
         attachments: attachmentFileNamesToSave(draftAttachments),
       };
+      // The composer expects a Date. Only Firestore receives the server timestamp.
+      const localDraft = (id) => ({ ...draftData, id, drafted_at: currentTime });
 
       try {
         let existingDraft = targetDraftId
           ? { id: targetDraftId }
           : draftRef.current;
-        let savedDraft = null;
 
         if (!existingDraft?.id) {
           existingDraft = await fetchDraft(id, messageUserRef, false);
@@ -656,28 +674,16 @@ export default function Page(props) {
           }
         }
 
+        const draftDocRef = existingDraft?.id
+          ? doc(messagesRef, existingDraft.id)
+          : doc(messagesRef);
         if (existingDraft?.id) {
-          const draftDocRef = doc(messagesRef, existingDraft.id);
-
-          const updateData = {
-            ...baseDraftData,
-            drafted_at: currentTime,
-          };
-
-          await updateDoc(draftDocRef, updateData);
-          setDraft({ ...updateData, id: existingDraft.id });
-          savedDraft = { ...updateData, id: existingDraft.id };
+          await updateDoc(draftDocRef, draftData);
         } else {
-          const newDraftRef = doc(messagesRef);
-          const newDraftData = {
-            ...baseDraftData,
-            drafted_at: currentTime,
-          };
-
-          await setDoc(newDraftRef, newDraftData);
-          setDraft({ ...newDraftData, id: newDraftRef.id });
-          savedDraft = { ...newDraftData, id: newDraftRef.id };
+          await setDoc(draftDocRef, draftData);
         }
+        const savedDraft = localDraft(draftDocRef.id);
+        setDraft(savedDraft);
 
         const hasContent = Boolean(trimmedContent);
         const hasAnyLocalAttachments = draftAttachments.length > 0;
@@ -704,13 +710,9 @@ export default function Page(props) {
               const newDraftRef = targetDraftId
                 ? doc(messagesRef, targetDraftId)
                 : doc(messagesRef);
-              const newDraftData = {
-                ...baseDraftData,
-                drafted_at: currentTime,
-              };
-
-              await setDoc(newDraftRef, newDraftData);
-              setDraft({ ...newDraftData, id: newDraftRef.id });
+              await setDoc(newDraftRef, draftData);
+              const savedDraft = localDraft(newDraftRef.id);
+              setDraft(savedDraft);
               const hasContent = Boolean(trimmedContent);
               const hasAnyLocalAttachments = draftAttachments.length > 0;
               setHasDraftContent(hasContent || hasAnyLocalAttachments);
@@ -719,7 +721,7 @@ export default function Page(props) {
                 setIsEditing(false);
               }
 
-              return { ...newDraftData, id: newDraftRef.id };
+              return savedDraft;
             } catch (retryError) {
               logError(retryError, {
                 description: "Retry Error:",
@@ -851,7 +853,7 @@ export default function Page(props) {
       const updateData = {
         content: nextContent,
         attachments: updatedAttachmentFileNames,
-        created_at: currentTime,
+        created_at: serverTimestamp(),
       };
 
       await updateDoc(messageRef, updateData);
@@ -975,7 +977,7 @@ export default function Page(props) {
         sent_by: messageUserRef,
         content: trimmedContent,
         status: "pending_review",
-        created_at: currentTime,
+        created_at: serverTimestamp(),
         unread: true,
       };
 
@@ -1005,6 +1007,7 @@ export default function Page(props) {
 
       const messageWithId = {
         ...messageDataWithAttachments,
+        created_at: currentTime,
         id: messageRef.id,
         sent_by: { id: user.uid },
       };
@@ -2063,6 +2066,7 @@ export default function Page(props) {
               <div className="flex space-x-3">
                 <button
                   onClick={handleConfirmDeleteAttachment}
+                  disabled={isUpdatingFirebase || isSending}
                   className="flex-1 bg-[#4E802A] text-white py-3 px-4 rounded-2xl"
                 >
                   Continue

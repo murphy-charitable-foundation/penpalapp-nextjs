@@ -1,18 +1,19 @@
 import {
-  addDoc,
+  arrayUnion,
   collection,
   doc,
   getDoc,
   getDocs,
+  increment,
   limit,
   orderBy,
   query,
+  serverTimestamp,
+  setDoc,
   startAfter,
   updateDoc,
   where,
-  arrayUnion,
-  increment,
-  setDoc,
+  writeBatch,
 } from "firebase/firestore";
 import { auth, db } from "../firebaseConfig";
 import { getUserPfp } from "./avatarUtils";
@@ -155,7 +156,7 @@ export const fetchDraft = async (id, userRef, createNew = false) => {
         sent_by: userRef,
         content: "",
         status: "draft",
-        drafted_at: now,
+        drafted_at: serverTimestamp(),
         unread: true,
         attachments: null,
       };
@@ -166,6 +167,7 @@ export const fetchDraft = async (id, userRef, createNew = false) => {
       return {
         id: newDraftRef.id,
         ...newDraftData,
+        drafted_at: now,
       };
     }
 
@@ -416,84 +418,98 @@ export const sendNotification = async (conversationId, messageId) => {
   }
 };
 
-export const createConnection = async (userDocRef, kidDocRef) => {
+// Admins can assign children before signup. Restore each verified assignment
+// separately so the rules can check its reciprocal reference.
+export const createBuddyProfile = async (buddyRef, profile) => {
+  const matches = await getDocs(
+    query(buddyRef.parent, where("connected_penpals", "array-contains", buddyRef)),
+  );
+  const children = matches.docs.filter((match) => match.data().user_type === "child");
+  const existing = children.length ? (await getDoc(buddyRef)).data() : null;
+  if (!existing) {
+    await setDoc(buddyRef, {
+      ...profile,
+      created_at: serverTimestamp(),
+      user_type: "international_buddy",
+      connected_penpals: [],
+      connected_penpals_count: 0,
+    });
+  }
+
+  for (const child of children) {
+    if (existing?.connected_penpals?.some((ref) => ref.path === child.ref.path)) continue;
+    await updateDoc(buddyRef, {
+      connected_penpals: arrayUnion(child.ref),
+      connected_penpals_count: increment(1),
+    });
+  }
+};
+
+const addPeer = (batch, profile, peerRef) => {
+  const data = profile.data();
+  const links = data.connected_penpals ?? [];
+  if (links.some((link) => link.path === peerRef.path)) return;
+  if (data.user_type === "child" && (links.length >= 3 || data.connected_penpals_count >= 3)) {
+    throw new Error("Child has reached the penpal limit");
+  }
+  batch.update(profile.ref, {
+    connected_penpals: arrayUnion(peerRef),
+    connected_penpals_count: links.length + 1,
+  });
+};
+
+export const createConnection = async (buddyRef, childRef) => {
   try {
-    const kidSnap = await getDoc(kidDocRef);
-    const buddySnap = await getDoc(userDocRef);
-
-    if (!kidSnap.exists() && !buddySnap.exists()) {
-      throw new Error(
-        "Neither of child nor international buddy exist in the users collection",
-      );
-    }
-    console.log("Kid:", kidSnap);
-    console.log("User:", buddySnap);
-
-    if (kidSnap.exists()) {
-      if (kidSnap.data().connected_penpals_count >= 3) {
-        throw new Error("Kid has exceeded penpal limit");
-      }
-      await updateDoc(kidDocRef, {
-        connected_penpals: arrayUnion(userDocRef),
-        connected_penpals_count: increment(1),
-      });
-    }
-
-    if (buddySnap.exists()) {
-      await updateDoc(userDocRef, {
-        connected_penpals: arrayUnion(kidDocRef),
-        connected_penpals_count: increment(1),
-      });
-    }
-
-    // query DB to check for existing conversation
-    let conversationQuery = query(
-      collection(db, "conversations"),
-      where("members", "==", [userDocRef, kidDocRef]), // Use reference, not string
-      where("deleted_at", "==", null),
+    const firestore = buddyRef.firestore;
+    const conversations = collection(firestore, "conversations");
+    const findChat = (members) => getDocs(
+      query(conversations, where("members", "==", members), where("deleted_at", "==", null), limit(1)),
     );
+    const [buddy, child, existing] = await Promise.all([
+      getDoc(buddyRef),
+      getDoc(childRef),
+      findChat([buddyRef, childRef]),
+    ]);
+    if (!child.exists()) throw new Error("Child profile not found");
 
-    let querySnapshot = await getDocs(conversationQuery);
+    // Older conversations may store the members in reverse order.
+    const chat = existing.docs[0] ?? (await findChat([childRef, buddyRef])).docs[0];
+    const batch = writeBatch(firestore);
+    addPeer(batch, child, buddyRef);
+    if (buddy.exists()) addPeer(batch, buddy, childRef);
 
-    if (querySnapshot.empty) {
-      conversationQuery = query(
-        collection(db, "conversations"),
-        where("members", "==", [kidDocRef, userDocRef]),
-        where("deleted_at", "==", null),
-      );
-      querySnapshot = await getDocs(conversationQuery);
+    if (chat) {
+      await batch.commit();
+      return chat.ref;
     }
 
-    let conversationRef;
+    const chatRef = doc(conversations);
+    batch.set(chatRef, {
+      members: [buddyRef, childRef],
+      created_at: serverTimestamp(),
+      deleted_at: null,
+    });
+    const starterRef = doc(collection(chatRef, "messages"));
+    const starter = {
+      sent_by: buddyRef,
+      content: "Please complete your first message here...",
+      status: "draft",
+      drafted_at: serverTimestamp(),
+      attachments: null,
+    };
 
-    if (querySnapshot.empty) {
-      // if there's no conversation, create one.
-      conversationRef = await addDoc(collection(db, "conversations"), {
-        members: [userDocRef, kidDocRef],
-        created_at: new Date(),
-        deleted_at: null,
-      });
-
-      const now = new Date();
-      await addDoc(collection(conversationRef, "messages"), {
-        sent_by: userDocRef,
-        content: "Please complete your first message here...",
-        status: "draft",
-        drafted_at: now,
-        attachments: null,
-      });
-
-      console.log(conversationRef);
-      return conversationRef;
+    if (buddyRef.id === auth.currentUser?.uid) {
+      // Deployed rules check membership against an already committed conversation.
+      await batch.commit();
+      await setDoc(starterRef, starter);
     } else {
-      // Penpal and kid are already connected, do nothing
-      return querySnapshot.ref;
+      // Admins may initialize another user's draft only when creating the chat.
+      batch.set(starterRef, starter);
+      await batch.commit();
     }
+    return chatRef;
   } catch (error) {
-    logError(
-      "There has been a error creating the connection: " + error.message,
-      { error },
-    );
-    throw error; // rethrow so callers can handle it
+    logError(error, { description: "Error creating the connection" });
+    throw error;
   }
 };
