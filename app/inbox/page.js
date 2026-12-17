@@ -32,7 +32,7 @@ export default function Home() {
   const [, setError] = useState("");
   const [profileImage, setProfileImage] = useState("");
   const [userId, setUserId] = useState("");
-  const { user, userData } = useUser();
+  const { user, userData, loading: userLoading } = useUser();
   
   usePageAnalytics("/inbox");
 
@@ -88,8 +88,13 @@ export default function Home() {
     let active = true;
 
     const fetchData = async () => {
-      if (!user || !userData) {
+      if (userLoading || !user) {
         setIsLoading(true);
+        return;
+      }
+
+      if (!userData) {
+        setIsLoading(false);
         return;
       }
 
@@ -135,10 +140,20 @@ export default function Home() {
     return () => {
       active = false;
     };
-  }, [user, userData, getConversations]);
+  }, [user, userData, userLoading, getConversations]);
 
-  if (isLoading) {
+  if (userLoading || isLoading) {
     return <InboxSkeleton />;
+  }
+
+  if (user && !userData) {
+    return (
+      <div className="flex h-screen items-center justify-center">
+        <p role="alert">
+          Unable to load your profile. Please refresh the page and try again.
+        </p>
+      </div>
+    );
   }
 
   return (
