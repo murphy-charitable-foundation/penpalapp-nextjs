@@ -2,10 +2,10 @@
 import { getStorage } from "@firebase/storage";
 import { initializeApp } from "@firebase/app";
 import { getAuth } from "firebase/auth";
-import { getFirestore, FieldPath } from "firebase/firestore";
+import { initializeFirestore, FieldPath } from "firebase/firestore";
 import { getMessaging, getToken, isSupported } from "firebase/messaging";
-import { doc, getDoc,setDoc, getDocs, updateDoc, query, collection, orderBy } from "firebase/firestore"
-
+import { doc, getDoc,setDoc, getDocs, updateDoc, query, collection, orderBy } from "firebase/firestore";
+import { getOrRegisterAppServiceWorker, isServiceWorkerSupported } from "./utils/serviceWorker";
 // import { getAnalytics } from "firebase/analytics";
 // todo Add SDKs for Firebase products that you want to use
 // https://firebase.google.com/docs/web/setup#available-libraries
@@ -45,7 +45,13 @@ const firebaseConfig =
 
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
-const db = getFirestore(app);
+// Auto-detect long-polling: many Windows setups (corporate proxies, AV/SSL
+// inspection like Kaspersky/ESET) block Firestore's default WebChannel
+// streaming, causing writes/listeners (e.g. draft autosave) to silently
+// hang or fail without a surfaced error.
+const db = initializeFirestore(app, {
+  experimentalAutoDetectLongPolling: true,
+});
 const auth = getAuth(app);
 const storage = getStorage(app);
 const VAPID_KEY =
@@ -53,12 +59,12 @@ const VAPID_KEY =
     ? "BL0rVqsgVKnkhFuzly4i471txifurrzYLpa2681lkzisSwfxbTf75lQ4vZTAffy_NExQBhFWr8jDupiuUT5BOsc"
     : "BHkY4hckETSNt5L7jYKcoLjgCNXmdiKcHWNvZrGXMHe06NQQ_9CDQ_XQ4bYNGUnCz9C5HvOHdJUO0LHWK7zPdaw";
 let messaging = null;
+let messagingInitializationPromise = null;
 
 const hasBasicMessagingSupportSync = () =>
-  typeof window !== "undefined" &&
-  typeof navigator !== "undefined" &&
-  navigator.serviceWorker != null &&
+  isServiceWorkerSupported() &&
   typeof navigator.serviceWorker.addEventListener === "function" &&
+  "Notification" in window &&
   "PushManager" in window;
 
 const hasBasicMessagingSupport = async () => {
@@ -77,22 +83,33 @@ const initializeMessaging = async () => {
     return messaging;
   }
 
-  if (process.env.NODE_ENV === "development") {
-    console.log("Firebase client project:", firebaseConfig.projectId);
+  if (!messagingInitializationPromise) {
+    messagingInitializationPromise = (async () => {
+      if (process.env.NODE_ENV === "development") {
+        console.log("Firebase client project:", firebaseConfig.projectId);
+      }
+
+      const supported = await hasBasicMessagingSupport();
+      if (!supported) return null;
+
+      const initializedMessaging = getMessaging(app);
+      messaging = initializedMessaging;
+      return initializedMessaging;
+    })();
   }
 
-  const supported = await hasBasicMessagingSupport();
-  if (!supported) return null;
-
-  messaging = getMessaging(app);
-  return messaging;
+  try {
+    return await messagingInitializationPromise;
+  } catch (error) {
+    messagingInitializationPromise = null;
+    throw error;
+  }
 };
 
 // ---------- PERMISSION + API CALL ----------
 
 export const requestNotificationPermission = async () => {
-  if (!("Notification" in window)) {
-    console.error("Notifications are not supported by this browser.");
+  if (!hasBasicMessagingSupportSync()) {
     return null;
   }
   try {
@@ -108,7 +125,6 @@ export const handleNotificationSetup = async () => {
   const initializedMessaging = await initializeMessaging();
 
   if (!initializedMessaging) {
-    console.warn("Messaging not initialized (probably server environment or unsupported browser).");
     return;
   }
 
@@ -122,10 +138,16 @@ export const handleNotificationSetup = async () => {
     return;
   }
 
+  const serviceWorkerRegistration = await getOrRegisterAppServiceWorker();
+  if (!serviceWorkerRegistration) {
+    return;
+  }
   try {
-    const token = await getToken(initializedMessaging, { vapidKey: VAPID_KEY });
+    const token = await getToken(initializedMessaging, {
+      vapidKey: VAPID_KEY,
+      serviceWorkerRegistration,
+    });
     const user = auth.currentUser;
-
     if (!token || !user) {
       console.warn("Missing FCM token or no authenticated user.");
       return;
@@ -138,11 +160,23 @@ export const handleNotificationSetup = async () => {
       body: JSON.stringify({ idToken, fcmToken: token }),
     });
 
-    const data = await res.json();
+    const text = await res.text();
+    let data = {};
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        console.error("Non-JSON response from setupNotifications:", text);
+      }
+    }
+
     if (res.ok) {
-      console.log("Notification setup complete:");
+      console.log("Notification setup complete.");
     } else {
-      console.error("Server error setting up notifications:");
+      console.error(
+        "Server error setting up notifications:",
+        data.error || res.statusText
+      );
     }
   } catch (err) {
     console.error("Error during notification setup:", err);
