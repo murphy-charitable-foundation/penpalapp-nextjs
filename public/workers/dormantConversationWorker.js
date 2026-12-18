@@ -5,7 +5,11 @@ self.onmessage = async function (event) {
       throw requestError("No auth token", "no-auth-token", "auth");
     }
     const data = await sendDormantConversation(idToken);
-    self.postMessage({ success: true, data });
+    if (data.deferredEmails?.length) {
+      self.postMessage({ success: false, deferred: true, data });
+    } else {
+      self.postMessage({ success: true, data });
+    }
   } catch (error) {
     self.postMessage({
       success: false,
@@ -73,13 +77,14 @@ async function sendDormantConversation(idToken) {
   if (
     !data ||
     !Array.isArray(data.successEmails) ||
-    !Array.isArray(data.failedEmails)
+    !Array.isArray(data.failedEmails) ||
+    (data.deferredEmails !== undefined && !Array.isArray(data.deferredEmails))
   ) {
     throw requestError("Invalid dormant reminder response", "invalid-response", "response");
   }
 
   // Defend against an older API deployment returning HTTP 200 for partial work.
-  if (data.failedEmails.length > 0 || data.success === false) {
+  if (data.failedEmails.length > 0 || (data.success === false && !data.deferredEmails?.length)) {
     throw requestError(
       "Some dormant reminders failed",
       "partial-failure",

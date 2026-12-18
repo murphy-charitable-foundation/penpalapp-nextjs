@@ -16,7 +16,7 @@ function withinCooldown(storage, key, now, duration) {
 
 export function canStartDormantConversationCheck(storage, now = Date.now()) {
   return !withinCooldown(storage, ATTEMPT_TIMESTAMP_KEY, now, HOUR_MS) &&
-    !withinCooldown(storage, LIVE_SUCCESS_KEY, now, 28 * 24 * HOUR_MS);
+    !withinCooldown(storage, LIVE_SUCCESS_KEY, now, 24 * HOUR_MS);
 }
 
 /** Apply a worker result without putting reminder payloads into error logs. */
@@ -25,11 +25,12 @@ export function handleDormantConversationResult(
   { storage, logError, logDormantMessageSent, now = () => new Date() }
 ) {
   const data = result?.data;
-  const complete = result?.success === true &&
-    Array.isArray(data?.successEmails) &&
+  const noFailures = Array.isArray(data?.successEmails) &&
     Array.isArray(data?.failedEmails) &&
     data.failedEmails.length === 0 &&
-    data.success !== false;
+    (data.deferredEmails === undefined || Array.isArray(data.deferredEmails));
+  const deferred = noFailures && data.deferredEmails?.length > 0;
+  const complete = noFailures && !deferred && result?.success === true && data.success !== false;
 
   if (complete) {
     storage.setItem(LIVE_SUCCESS_KEY, now().toISOString());
@@ -44,6 +45,9 @@ export function handleDormantConversationResult(
       }
     }
   }
+
+  // A hold is expected. Still report transport errors or a mixed failed batch.
+  if (deferred && (result.deferred || result.success)) return false;
 
   if (!complete) {
     const workerError = new Error(result?.error || "Dormant reminder batch incomplete");

@@ -1,18 +1,27 @@
 # Dormant conversation reminders
 
-An authenticated administrator triggers `POST /api/dormantConversation` through
-the browser worker. User reminders become due after 14 days and administrator
-reminders after 28 days, measured from the later of the latest message and the
-last successful reminder of that type. Deleted conversations are excluded.
+Opening the admin page as an authenticated administrator triggers a browser
+worker that calls `POST /api/dormantConversation` when a scan is due. User
+reminders become due after 14 days and administrator reminders after 28 days,
+measured from the later of the latest message and the last successful reminder
+of that type. Eligibility depends on inactivity, regardless of read status.
+Deleted conversations are excluded.
 
-The endpoint returns `successEmails`, `failedEmails`, and `skippedEmails`.
-Any failure returns HTTP 500, including a concurrent send that is still in
-progress. A completed batch, including one with no reminders due, returns 200.
-The browser stores its last completed live batch under `dormantConversationLiveSuccess.v1`
-and waits 28 days before another scan. Browsers that previously ran the mock worker
-can make their first live scan after the existing one-hour attempt cooldown. A failed
-batch also uses the one-hour cooldown. Successful reminders in a mixed batch still
-contribute category-only analytics events.
+The endpoint returns `successEmails`, `failedEmails`, `skippedEmails` and
+`deferredEmails`. It skips reminders that are no longer due. If only recipients
+on hold remain after a retry, the API reports the reminder as deferred.
+
+| Result | HTTP status | Earliest next scan in the same browser |
+| --- | --- | --- |
+| Complete, including no work due | 200 | 24 hours after completion |
+| Deferred work without failures | 200 | 1 hour after the attempt |
+| Any failure, including a concurrent send | 500 | 1 hour after the attempt |
+
+Only complete batches return `success: true` and update
+`dormantConversationLiveSuccess.v1`. A deferred scan leaves each recipient's
+retry deadline intact. These intervals govern when an admin visit can trigger
+a scan. There is no scheduled background job. Successful reminders in mixed
+batches still contribute category-only analytics events.
 
 ## Delivery coordination
 
@@ -36,21 +45,21 @@ completion updates both the journal and the conversation's `*_reminded_at` in
 one transaction. A partially rejected email can retry its remaining recipients
 without resending to those already accepted, for the same latest message.
 
-SMTP acceptance does not guarantee inbox delivery. There is also no atomic
-transaction spanning SMTP and Firestore, so an ambiguous send can be duplicated.
-The helper retries an ambiguous result once immediately, and checkpoints accepted
-recipients before that retry. If the second attempt is still ambiguous, it records
-`uncertain` and schedules another cycle 14 days later. Confirmed accepted recipients
-are skipped in later cycles. The journal tracks each uncertain recipient’s
+SMTP acceptance does not guarantee inbox delivery. We accept a risk of duplicate
+email when the server accepts a message but the acknowledgment or Firestore
+write fails. To reduce missed reminders, the helper records confirmed recipients
+and immediately retries only the ambiguous recipients once. If the second
+attempt is still ambiguous, it records `uncertain` and waits at least 14 days.
+Confirmed recipients are skipped on subsequent retries for the same reminder.
+The journal tracks each uncertain recipient’s
 deadline by address hash. When a batch contains both a definite rejection and
 an uncertain outcome, it stays `retryable` for the rejected recipient. Retrying
 that recipient preserves the other recipient’s original deadline. The 14-day
 hold makes a recipient eligible on the next scan at or after that deadline.
 
 A `sending` claim has a 5-minute lease. The next endpoint run after the lease
-continues with the remaining attempt; if the second attempt was already started
-when the process stopped, the claim becomes `uncertain` and receives the 14-day
-retry delay. This is recovered on the next endpoint run, not by a background timer.
+uses the remaining attempt. If the second attempt was already started when the
+process stopped, the claim becomes `uncertain` and receives the 14-day retry delay.
 The SMTP transport timeouts are 30 seconds. Explicitly known pre-send failures and
 SMTP rejections remain `retryable` on the next run.
 

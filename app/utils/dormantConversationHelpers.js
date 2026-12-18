@@ -83,7 +83,7 @@ function makeMessage(conversationId, members, toEmails, reason, recipients) {
     [firstName, lastName].filter(Boolean).join(" "));
   const message = reason === "admin"
     ? `Conversation ${conversationId}, involving ${formatList(names)} (${formatList(toEmails)}), has been inactive. Please consider contacting them.`
-    : "You have unread messages from two weeks ago. Please check them at your earliest convenience.";
+    : "It has been at least two weeks since the last message in your conversation. Take a moment to catch up with your pen pal.";
   return {
     ...(reason === "admin" ? { to: recipients } : { bcc: recipients }),
     from: process.env.PENPAL_EMAIL,
@@ -163,7 +163,7 @@ export async function sendEmail(conversationId, members, toEmails, reason) {
           }
         }
       }
-      if (!targets.length && pending.length) return { skipped: true };
+      if (!targets.length && pending.length) return { deferred: true };
 
       const startedAt = new Date(now);
       transaction.set(deliveryRef, {
@@ -178,6 +178,7 @@ export async function sendEmail(conversationId, members, toEmails, reason) {
     return failure(conversationId, reason, "claim-failed");
   }
   if (claim.skipped) return { skipped: true, conversationId, reason };
+  if (claim.deferred) return { deferred: true, conversationId, reason };
   if (claim.busy) return failure(conversationId, reason, "reminder-in-progress");
   if (claim.uncertainFailure) return failure(conversationId, reason, "delivery-uncertain");
 
@@ -237,7 +238,9 @@ export async function sendEmail(conversationId, members, toEmails, reason) {
     if (uncertain.has(recipient)) holds[recipientKey(recipient)] = completedAt.getTime() + UNCERTAIN_RETRY_MS;
   }
   const state = deliveryState(remaining, holds);
-  if (state !== "sent") {
+  // A successful retry can leave only recipients already on hold.
+  const deferred = state === "uncertain" && !remaining.some((recipient) => uncertain.has(recipient));
+  if (state !== "sent" && !deferred) {
     errorCode = state === "uncertain" ? "delivery-uncertain" : errorCode || "recipient-rejected";
     report(new Error(errorCode), conversationId, reason);
   }
@@ -262,6 +265,7 @@ export async function sendEmail(conversationId, members, toEmails, reason) {
     report(error, conversationId, reason);
     return failure(conversationId, reason, "delivery-record-failed");
   }
+  if (deferred) return { deferred: true, conversationId, reason };
   return state === "sent"
     ? { success: true, conversationId, reason }
     : failure(conversationId, reason, errorCode);

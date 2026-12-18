@@ -75,7 +75,9 @@ export async function POST(request) {
               throw new Error("Missing reminder recipient email");
             }
             const result = await sendEmail(conversation.id, members, emails, reason);
-            if (result?.success === true || result?.skipped === true || result?.error) return result;
+            if (result?.success === true || result?.skipped === true || result?.deferred === true || result?.error) {
+              return result;
+            }
             throw new Error("Invalid reminder delivery result");
           } catch (error) {
             report(error, conversation.id);
@@ -87,14 +89,26 @@ export async function POST(request) {
         return [{ conversationId: conversation.id, error: "Failed to prepare reminders." }];
       }
     });
-    const successEmails = results.filter((result) => result.success === true);
-    const skippedEmails = results.filter((result) => result.skipped === true);
-    const failedEmails = results.filter((result) => result.success !== true && result.skipped !== true);
-    const complete = failedEmails.length === 0;
+    const successEmails = [];
+    const skippedEmails = [];
+    const deferredEmails = [];
+    const failedEmails = [];
+    for (const result of results) {
+      if (result.success === true) successEmails.push(result);
+      else if (result.skipped === true) skippedEmails.push(result);
+      else if (result.deferred === true) deferredEmails.push(result);
+      else failedEmails.push(result);
+    }
+
+    const failed = failedEmails.length > 0;
+    const deferred = deferredEmails.length > 0;
     return NextResponse.json({
-      message: complete ? "DormantConversation Request Success!" : "Some reminder emails failed.",
-      successEmails, failedEmails, skippedEmails,
-    }, { status: complete ? 200 : 500 });
+      // Older workers also check this flag before recording a completed scan.
+      success: !failed && !deferred,
+      message: failed ? "Some reminder emails failed."
+        : deferred ? "Some reminders are on hold." : "Reminder scan complete.",
+      successEmails, failedEmails, skippedEmails, deferredEmails,
+    }, { status: failed ? 500 : 200 });
   } catch (error) {
     report(error);
     return NextResponse.json({ error: "Failed to process reminders." }, { status: 500 });

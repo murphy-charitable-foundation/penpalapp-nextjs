@@ -104,7 +104,7 @@ test("production worker POSTs its bearer token and parses the result once", asyn
   assert.deepEqual(applied.errors, []);
 });
 
-test("a mock success cannot delay the first real batch beyond the existing one-hour attempt cooldown", async () => {
+test("the first live scan respects the hourly attempt limit and completed scans allow another after 24 hours", async () => {
   const now = Date.parse("2026-11-18T12:00:00Z");
   const hour = 60 * 60 * 1000;
   const values = new Map([
@@ -121,9 +121,52 @@ test("a mock success cannot delay the first real batch beyond the existing one-h
   assert.equal(canStartDormantConversationCheck(storage, firstLiveRun), true);
   const worker = createWorker(async () => apiResponse({ successEmails: [], failedEmails: [] }));
   handleDormantConversationResult(await worker.send(), { storage, now: () => new Date(firstLiveRun) });
-  const nextLiveRun = firstLiveRun + 28 * 24 * hour;
+  const nextLiveRun = firstLiveRun + 24 * hour;
   assert.equal(canStartDormantConversationCheck(storage, nextLiveRun - 1), false);
   assert.equal(canStartDormantConversationCheck(storage, nextLiveRun), true);
+});
+
+test("deferred reminders leave the browser eligible for the next scan, including day 14", async () => {
+  const hour = 60 * 60 * 1000;
+  const start = Date.parse("2026-11-18T12:00:00Z");
+  const values = new Map([["dormantConversationAttemptTimestamp", new Date(start + hour).toISOString()]]);
+  const storage = {
+    getItem: (key) => values.get(key),
+    setItem: (key, value) => values.set(key, value),
+  };
+  const data = {
+    success: false,
+    successEmails: [{ success: true, reason: "admin" }],
+    failedEmails: [],
+    deferredEmails: [{ reason: "user", deferred: true }],
+  };
+  const worker = createWorker(async () => apiResponse(data));
+  const result = await worker.send();
+  assert.deepEqual(result, { success: false, deferred: true, data });
+  const events = [];
+  assert.equal(handleDormantConversationResult(result, {
+    storage, logError: assert.fail, logDormantMessageSent: (reason) => events.push(reason),
+    now: () => new Date(start + hour),
+  }), false);
+  assert.deepEqual(events, ["admin"]);
+  assert.equal(values.has("dormantConversationLiveSuccess.v1"), false);
+  assert.equal(canStartDormantConversationCheck(storage, start + 2 * hour - 1), false);
+  assert.equal(canStartDormantConversationCheck(storage, start + 2 * hour), true);
+  assert.equal(canStartDormantConversationCheck(storage, start + 14 * 24 * hour), true);
+});
+
+test("a deferred response cannot start a cooldown with an older worker or mask real failures", async () => {
+  const deferredEmails = [{ deferred: true, reason: "user" }];
+  const prior = "2026-10-01T00:00:00Z";
+  const held = applyResult({ success: true, data: { ...completeBatch, deferredEmails } }, prior);
+  assert.equal(held.complete, false);
+  assert.equal(held.storage.get("dormantConversationLiveSuccess.v1"), prior);
+  assert.deepEqual(held.errors, []);
+  const mixed = createWorker(async () => apiResponse({ ...partialBatch, deferredEmails }, 500));
+  const failed = applyResult(await mixed.send());
+  assert.equal(failed.complete, false);
+  assert.equal(failed.errors.length, 1);
+  assert.deepEqual(failed.events, [["user"]]);
 });
 
 test("no reminders needed is a successful completed batch", async () => {
@@ -218,7 +261,7 @@ for (const status of [200, 502]) {
 }
 
 test("invalid success response schemas do not start the success cooldown", async () => {
-  for (const data of [null, "ok", {}, { successEmails: [], failedEmails: null }]) {
+  for (const data of [null, "ok", {}, { successEmails: [], failedEmails: null }, { ...completeBatch, deferredEmails: {} }]) {
     const worker = createWorker(async () => apiResponse(data));
     const result = await worker.send();
     assert.equal(result.success, false);

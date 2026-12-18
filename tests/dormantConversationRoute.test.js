@@ -104,6 +104,29 @@ test("mixed reminder results return HTTP 500 while preserving successful results
   assert.equal(body.failedEmails[0].conversationId, "failure");
 });
 
+test("held reminders stay separate from successes, skips and failures", async (t) => {
+  for (const withFailure of [false, true]) {
+    const ids = ["sent", "held", "skipped"];
+    if (withFailure) ids.push("rejected");
+    const outcomes = {
+      sent: { success: true }, held: { deferred: true }, skipped: { skipped: true },
+      rejected: { success: false, error: "Rejected" },
+    };
+    const api = await harness(t, {
+      conversations: ids.map((id) => conversation(id)),
+      send: async (id) => ({ conversationId: id, reason: "user", ...outcomes[id] }),
+    });
+    const { status, body } = await api.request();
+    assert.equal(status, withFailure ? 500 : 200);
+    assert.equal(body.success, false);
+    assert.deepEqual(body.deferredEmails, [{ conversationId: "held", reason: "user", deferred: true }]);
+    assert.deepEqual(body.skippedEmails.map((entry) => entry.conversationId), ["skipped"]);
+    assert.deepEqual(body.successEmails.map((entry) => entry.conversationId), ["sent"]);
+    assert.equal(body.failedEmails.length, withFailure ? 1 : 0);
+    assert.deepEqual(api.errors, []);
+  }
+});
+
 test("rejected sends and invalid delivery results cannot disappear from failedEmails", async (t) => {
   for (const send of [
     async () => { throw new Error("SMTP secret details"); },
@@ -140,6 +163,8 @@ test("no-work batches include empty results and never send", async (t) => {
   assert.equal(status, 200);
   assert.deepEqual(body.successEmails, []);
   assert.deepEqual(body.failedEmails, []);
+  assert.deepEqual(body.deferredEmails, []);
+  assert.equal(body.success, true);
   assert.deepEqual(api.sent, []);
   assert.deepEqual(api.reads, ["empty"]);
 });
