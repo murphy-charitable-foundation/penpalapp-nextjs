@@ -8,7 +8,6 @@ import generateDormantConversationEmailTemplate from "../api/dormantConversation
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const SEND_LEASE_MS = 5 * 60 * 1000;
 const UNCERTAIN_RETRY_MS = 14 * 24 * 60 * 60 * 1000;
-const MAX_ATTEMPTS = 2;
 
 function address(value) {
   const normalized = String(value?.address ?? value ?? "").trim().toLowerCase();
@@ -31,9 +30,15 @@ function failure(conversationId, reason, code) {
 }
 
 function definitelyNotDelivered(error) {
-  return (error?.responseCode >= 400 && error.responseCode < 600) ||
-    ["EMAIL_CONFIG", "EAUTH", "EENVELOPE", "EMESSAGE", "EDNS"].includes(error?.code) ||
-    (error?.command === "CONN" && ["ESOCKET", "ECONNECTION", "ETIMEDOUT"].includes(error?.code));
+  if (error?.responseCode >= 400 && error.responseCode < 600) return true;
+  if (["EMAIL_CONFIG", "EAUTH", "EENVELOPE", "EDNS"].includes(error?.code)) return true;
+  if (error?.code === "EMESSAGE") return ["API", "MAIL FROM"].includes(error.command);
+
+  // Nodemailer also uses CONN for disconnects while awaiting the final DATA reply.
+  return error?.command === "CONN" && (
+    error.syscall === "connect" ||
+    (error.code === "ETIMEDOUT" && ["Connection timeout", "Greeting never received"].includes(error.message))
+  );
 }
 
 async function sendAttempt(mail, pending, conversationId, reason) {
@@ -43,27 +48,37 @@ async function sendAttempt(mail, pending, conversationId, reason) {
     const rejected = new Set((result?.rejected || []).map(address));
     return {
       accepted: pending.filter((recipient) => confirmed.has(recipient)),
-      rejected: pending.filter((recipient) => !confirmed.has(recipient) && rejected.has(recipient)),
       uncertain: pending.filter((recipient) => !confirmed.has(recipient) && !rejected.has(recipient)),
     };
   } catch (error) {
     report(error, conversationId, reason);
     return definitelyNotDelivered(error)
-      ? { accepted: [], rejected: pending, uncertain: [], errorCode: "email-rejected" }
-      : { accepted: [], rejected: [], uncertain: pending };
+      ? { accepted: [], uncertain: [], errorCode: "email-rejected" }
+      : { accepted: [], uncertain: pending };
   }
 }
 
-// Older uncertain journals have one deadline and no per-recipient breakdown.
 function activeHolds(previous, pending, now) {
+  if (!previous) return {};
   const holds = {};
-  const completed = timestampMillis(previous?.completedAt ?? previous?.startedAt);
-  const legacyDeadline = Number.isFinite(completed)
-    ? completed + UNCERTAIN_RETRY_MS : timestampMillis(previous?.nextAttemptAt);
+  // Older uncertain journals have one deadline and no per-recipient breakdown.
+  let legacyDeadline = 0;
+  if (previous.state === "uncertain" && !previous.holdUntil) {
+    const completed = timestampMillis(previous.completedAt ?? previous.startedAt);
+    legacyDeadline = Number.isFinite(completed)
+      ? completed + UNCERTAIN_RETRY_MS : timestampMillis(previous.nextAttemptAt);
+  }
+  // A crashed sender may already have delivered the message. Count the hold
+  // from that attempt, even if the next admin visit happens several days later.
+  const started = timestampMillis(previous.startedAt);
+  const interruptedUntil = (Number.isFinite(started) ? started : now) + UNCERTAIN_RETRY_MS;
   for (const recipient of pending) {
     const key = recipientKey(recipient);
-    const deadline = previous?.holdUntil?.[key] ??
-      (previous?.state === "uncertain" && !previous.holdUntil ? legacyDeadline : 0);
+    let deadline = previous.holdUntil?.[key] ?? legacyDeadline;
+    if (previous.state === "sending" &&
+        (!previous.inFlightRecipients || previous.inFlightRecipients.includes(key))) {
+      deadline = Math.max(deadline, interruptedUntil);
+    }
     if (deadline > now) holds[key] = deadline;
   }
   return holds;
@@ -111,7 +126,6 @@ export async function sendEmail(conversationId, members, toEmails, reason) {
   const deliveryRef = db.collection("dormantReminderDeliveries").doc(`${digest(conversationId)}-${reason}`);
   const claimId = randomUUID();
   let claim;
-  let messageAt;
   try {
     claim = await db.runTransaction(async (transaction) => {
       const conversation = await transaction.get(conversationRef);
@@ -125,53 +139,38 @@ export async function sendEmail(conversationId, members, toEmails, reason) {
       }
       if (!isReminderDue(data, reason)) return { skipped: true };
       const previous = (await transaction.get(deliveryRef)).data();
-      messageAt = timestampMillis(data.latest_message_created_at);
+      const messageAt = timestampMillis(data.latest_message_created_at);
       const sameMessage = previous?.messageAt === messageAt;
       const accepted = ["retryable", "uncertain", "sending"].includes(previous?.state) && sameMessage
         ? previous.acceptedRecipients || [] : [];
       const pending = recipients.filter((recipient) => !accepted.includes(recipientKey(recipient)));
       const now = Date.now();
 
-      const holds = activeHolds(sameMessage ? previous : null, pending, now);
-      let targets = pending.filter((recipient) => !holds[recipientKey(recipient)]);
-      let attempt = 1;
-      let recovering = false;
-      if (previous?.state === "sending") {
-        const startedAt = timestampMillis(previous.startedAt);
-        if (Number.isFinite(startedAt) && now - startedAt < SEND_LEASE_MS) return { busy: true };
-
-        if (sameMessage) {
-          // Only the recipients on the interrupted SMTP envelope are ambiguous.
-          const interrupted = targets.filter((recipient) =>
-            !previous.inFlightRecipients || previous.inFlightRecipients.includes(recipientKey(recipient)));
-          const attempts = previous.attemptCount || 1;
-          if (attempts >= MAX_ATTEMPTS) {
-            for (const recipient of interrupted) holds[recipientKey(recipient)] = now + UNCERTAIN_RETRY_MS;
-            targets = targets.filter((recipient) => !holds[recipientKey(recipient)]);
-            if (interrupted.length && !targets.length) {
-              transaction.set(deliveryRef, {
-                conversationId, reason, claimId, state: "uncertain", messageAt,
-                startedAt: previous.startedAt, attemptCount: attempts,
-                acceptedRecipients: accepted, holdUntil: holds, completedAt: new Date(now),
-              });
-              return { uncertainFailure: true };
-            }
-          } else if (interrupted.length) {
-            targets = interrupted;
-            attempt = attempts + 1;
-            recovering = true;
-          }
-        }
+      if (previous?.state === "sending" && now - timestampMillis(previous.startedAt) < SEND_LEASE_MS) {
+        return { busy: true };
       }
-      if (!targets.length && pending.length) return { deferred: true };
+
+      const holds = activeHolds(sameMessage ? previous : null, pending, now);
+      const targets = pending.filter((recipient) => !holds[recipientKey(recipient)]);
+      if (!targets.length && pending.length) {
+        if (previous.state === "sending") {
+          // Retire the expired claim, including legacy attempts without an envelope.
+          transaction.set(deliveryRef, {
+            conversationId, reason, claimId, state: "uncertain", messageAt,
+            startedAt: previous.startedAt ?? new Date(now), completedAt: new Date(now),
+            acceptedRecipients: accepted, holdUntil: holds,
+          });
+        }
+        return { deferred: true };
+      }
 
       const startedAt = new Date(now);
       transaction.set(deliveryRef, {
         conversationId, reason, claimId, state: "sending", messageAt, startedAt,
-        attemptCount: attempt, acceptedRecipients: accepted, holdUntil: holds,
+        acceptedRecipients: accepted, holdUntil: holds,
         inFlightRecipients: targets.map(recipientKey),
       });
-      return { accepted, attempt, startedAt, targets, holds, recovering };
+      return { accepted, messageAt, startedAt, targets, holds };
     });
   } catch (error) {
     report(error, conversationId, reason);
@@ -180,70 +179,25 @@ export async function sendEmail(conversationId, members, toEmails, reason) {
   if (claim.skipped) return { skipped: true, conversationId, reason };
   if (claim.deferred) return { deferred: true, conversationId, reason };
   if (claim.busy) return failure(conversationId, reason, "reminder-in-progress");
-  if (claim.uncertainFailure) return failure(conversationId, reason, "delivery-uncertain");
 
-  const accepted = new Set(claim.accepted);
-  const pending = claim.targets;
-  const uncertain = new Set(claim.recovering ? pending : []);
-  let attempt = claim.attempt;
-  let attemptStartedAt = claim.startedAt;
-  let errorCode = null;
-  const holds = claim.holds;
-  if (pending.length) {
-    const firstResult = await sendAttempt(
-      makeMessage(conversationId, members, toEmails, reason, pending),
-      pending,
-      conversationId,
-      reason,
-    );
-    for (const recipient of firstResult.accepted) accepted.add(recipientKey(recipient));
-    for (const recipient of firstResult.uncertain) uncertain.add(recipient);
-
-    if (firstResult.uncertain.length && attempt < MAX_ATTEMPTS) {
-      try {
-        attemptStartedAt = new Date();
-        await db.runTransaction(async (transaction) => {
-          const current = await transaction.get(deliveryRef);
-          if (current.data()?.claimId !== claimId) throw new Error("Reminder claim ownership changed");
-          transaction.update(deliveryRef, {
-            attemptCount: attempt + 1,
-            startedAt: attemptStartedAt,
-            acceptedRecipients: [...accepted],
-            inFlightRecipients: firstResult.uncertain.map(recipientKey),
-          });
-        });
-        attempt++;
-      } catch (error) {
-        report(error, conversationId, reason);
-        return failure(conversationId, reason, "delivery-record-failed");
-      }
-
-      const retry = firstResult.uncertain;
-      const secondResult = await sendAttempt(
-        makeMessage(conversationId, members, toEmails, reason, retry),
-        retry,
-        conversationId,
-        reason,
-      );
-      for (const recipient of secondResult.accepted) accepted.add(recipientKey(recipient));
-      for (const recipient of secondResult.uncertain) uncertain.add(recipient);
-    }
-
-    errorCode = firstResult.errorCode;
-  }
-
+  const { targets, holds, messageAt, startedAt } = claim;
+  const result = targets.length
+    ? await sendAttempt(
+      makeMessage(conversationId, members, toEmails, reason, targets),
+      targets, conversationId, reason,
+    )
+    : { accepted: [], uncertain: [] };
+  const accepted = new Set([...claim.accepted, ...result.accepted.map(recipientKey)]);
   const remaining = recipients.filter((recipient) => !accepted.has(recipientKey(recipient)));
   const completedAt = new Date();
-  for (const recipient of remaining) {
-    if (uncertain.has(recipient)) holds[recipientKey(recipient)] = completedAt.getTime() + UNCERTAIN_RETRY_MS;
+  for (const recipient of result.uncertain) {
+    holds[recipientKey(recipient)] = completedAt.getTime() + UNCERTAIN_RETRY_MS;
   }
   const state = deliveryState(remaining, holds);
   // A successful retry can leave only recipients already on hold.
-  const deferred = state === "uncertain" && !remaining.some((recipient) => uncertain.has(recipient));
-  if (state !== "sent" && !deferred) {
-    errorCode = state === "uncertain" ? "delivery-uncertain" : errorCode || "recipient-rejected";
-    report(new Error(errorCode), conversationId, reason);
-  }
+  const deferred = state === "uncertain" && !result.uncertain.length;
+  const errorCode = state === "uncertain" ? "delivery-uncertain" : result.errorCode || "recipient-rejected";
+  if (state !== "sent" && !deferred) report(new Error(errorCode), conversationId, reason);
 
   try {
     await db.runTransaction(async (transaction) => {
@@ -252,7 +206,7 @@ export async function sendEmail(conversationId, members, toEmails, reason) {
       if (current.data()?.claimId !== claimId) throw new Error("Reminder claim ownership changed");
       transaction.set(deliveryRef, {
         conversationId, reason, claimId, state, messageAt,
-        startedAt: attemptStartedAt, attemptCount: attempt,
+        startedAt,
         acceptedRecipients: [...accepted], completedAt,
         holdUntil: holds,
       });

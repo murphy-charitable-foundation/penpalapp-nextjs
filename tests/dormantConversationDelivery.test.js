@@ -206,7 +206,8 @@ test("explicit SMTP 550 rejection releases the claim for a safe retry", async (t
 
 for (const failure of [
   { label: "missing email configuration", code: "EMAIL_CONFIG" },
-  { label: "connection timeout before SMTP", code: "ETIMEDOUT", command: "CONN" },
+  { label: "connection timeout before SMTP", code: "ETIMEDOUT", command: "CONN", message: "Connection timeout" },
+  { label: "connection refused", code: "ESOCKET", command: "CONN", syscall: "connect" },
 ]) {
   test(`${failure.label} leaves delivery retryable`, async (t) => {
     const fixture = await setup(t, {
@@ -292,7 +293,7 @@ test("invalid domains remain visible to SMTP rejection instead of being dropped 
   }
 });
 
-test("a lost delivery record blocks duplicates only until the five-minute lease expires", async (t) => {
+test("a lost delivery record prevents resending for 14 days from the original attempt", async (t) => {
   const now = Date.now();
   t.mock.timers.enable({ apis: ["Date"], now });
   const fixture = await setup(t, { transactions: { failTransactions: [2] } });
@@ -303,33 +304,43 @@ test("a lost delivery record blocks duplicates only until the five-minute lease 
   assert.equal((await fixture.send()).code, "reminder-in-progress");
   assert.equal(fixture.emails.length, 1);
   t.mock.timers.setTime(now + 5 * 60_000);
+  assert.equal((await fixture.send()).deferred, true);
+  assert.equal(fixture.journals()[0].state, "uncertain");
+  t.mock.timers.setTime(now + 14 * DAY_MS - 1);
+  assert.equal((await fixture.send()).deferred, true);
+  assert.equal(fixture.emails.length, 1);
+  t.mock.timers.setTime(now + 14 * DAY_MS);
   assert.equal((await fixture.send()).success, true);
   assert.deepEqual(fixture.emails.map(({ bcc }) => bcc), [recipients, recipients]);
 });
 
-test("an ambiguous DATA timeout retries once, then defers another retry for 14 days", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  const fixture = await setup(t, {
-    send: async () => {
-      throw Object.assign(new Error("Lost acknowledgment after DATA"), {
-        code: "ETIMEDOUT", command: "DATA",
-      });
-    },
+for (const failure of [
+  { code: "ETIMEDOUT", command: "DATA", message: "Lost acknowledgment" },
+  { code: "ETIMEDOUT", command: "CONN", message: "Timeout" },
+  { code: "ECONNECTION", command: "CONN", message: "Connection closed unexpectedly" },
+  { code: "ESOCKET", command: "CONN", message: "read ECONNRESET", syscall: "read" },
+  { code: "EMESSAGE", command: "DATA", message: "Invalid reply" },
+]) {
+  test(`ambiguous SMTP ${failure.message} allows one send per 14 days`, async (t) => {
+    const now = Date.now();
+    t.mock.timers.enable({ apis: ["Date"], now });
+    const fixture = await setup(t, {
+      send: async () => { throw Object.assign(new Error(failure.message), failure); },
+    });
+    assert.equal((await fixture.send()).code, "delivery-uncertain");
+    assert.equal(fixture.journals()[0].state, "uncertain");
+    const deadline = now + 14 * DAY_MS;
+    assert.deepEqual(Object.values(fixture.journals()[0].holdUntil), [deadline, deadline]);
+    assert.equal((await fixture.send()).deferred, true);
+    t.mock.timers.setTime(deadline - 1);
+    assert.equal((await fixture.send()).deferred, true);
+    assert.equal(fixture.emails.length, 1);
+    t.mock.timers.setTime(deadline);
+    assert.equal((await fixture.send()).code, "delivery-uncertain");
+    assert.equal(fixture.emails.length, 2);
+    assert.equal((await fixture.send()).deferred, true);
   });
-  assert.equal((await fixture.send()).code, "delivery-uncertain");
-  assert.equal(fixture.journals()[0].state, "uncertain");
-  assert.equal(fixture.emails.length, 2);
-  const deadline = Date.now() + 14 * DAY_MS;
-  assert.deepEqual(Object.values(fixture.journals()[0].holdUntil), [deadline, deadline]);
-  assert.equal((await fixture.send()).deferred, true);
-  assert.equal(fixture.emails.length, 2);
-
-  t.mock.timers.setTime(deadline - 1);
-  assert.equal((await fixture.send()).deferred, true);
-  t.mock.timers.setTime(deadline);
-  assert.equal((await fixture.send()).code, "delivery-uncertain");
-  assert.equal(fixture.emails.length, 4);
-});
+}
 
 test("definite rejections retry on the next run while ambiguous recipients keep their own deadline", async (t) => {
   const now = Date.now();
@@ -337,7 +348,6 @@ test("definite rejections retry on the next run while ambiguous recipients keep 
   const fixture = await setup(t, {
     send: async (mail, attempt) => {
       if (attempt === 1) return { rejected: [recipients[0]], accepted: [] };
-      if (attempt === 2) return {};
       return acceptAll(mail);
     },
   });
@@ -352,78 +362,69 @@ test("definite rejections retry on the next run while ambiguous recipients keep 
   t.mock.timers.setTime(now + 14 * DAY_MS);
   assert.equal((await fixture.send()).success, true);
   assert.deepEqual(fixture.emails.map(({ bcc }) => bcc),
-    [recipients, [recipients[1]], [recipients[0]], [recipients[1]]]);
+    [recipients, [recipients[0]], [recipients[1]]]);
 });
 
-test("an ambiguous first attempt retries only unconfirmed recipients immediately", async (t) => {
+test("an unacknowledged recipient waits 14 days while confirmed recipients stay excluded", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
   const fixture = await setup(t, {
     send: async (mail, attempt) => attempt === 1
       ? { accepted: [recipients[0]], rejected: [] }
       : acceptAll(mail),
   });
+  assert.equal((await fixture.send()).code, "delivery-uncertain");
+  assert.equal(fixture.db.documents.get(conversationPath).user_reminded_at, undefined);
+  assert.equal(fixture.journals()[0].acceptedRecipients.length, 1);
+  t.mock.timers.setTime(now + 14 * DAY_MS - 1);
+  assert.equal((await fixture.send()).deferred, true);
+  assert.equal(fixture.emails.length, 1);
+  t.mock.timers.setTime(now + 14 * DAY_MS);
   assert.equal((await fixture.send()).success, true);
   assert.deepEqual(fixture.emails.map(({ bcc }) => bcc), [recipients, [recipients[1]]]);
-  assert.equal(fixture.journals()[0].state, "sent");
   assert.equal(fixture.journals()[0].acceptedRecipients.length, 2);
 });
 
-test("SMTP results without recipient acknowledgment are uncertain, not successful", async (t) => {
-  const fixture = await setup(t, { send: async () => ({ accepted: [recipients[0]], rejected: [] }) });
-  assert.equal((await fixture.send()).code, "delivery-uncertain");
-  assert.equal(fixture.db.documents.get(conversationPath).user_reminded_at, undefined);
-  assert.equal(fixture.journals()[0].state, "uncertain");
-  assert.equal(fixture.journals()[0].acceptedRecipients.length, 1);
-  assert.equal((await fixture.send()).deferred, true);
-  assert.deepEqual(fixture.emails.map(({ bcc }) => bcc), [recipients, [recipients[1]]]);
-});
+for (const attemptCount of [1, 2]) {
+  test(`an abandoned legacy attempt ${attemptCount} waits from the original send time`, async (t) => {
+    const now = Date.now();
+    t.mock.timers.enable({ apis: ["Date"], now });
+    const fixture = await setup(t, {
+      documents: {
+        [deliveryPath]: {
+          state: "sending", messageAt: timestampMillis(dormant().latest_message_created_at),
+          startedAt: new Date(now - 6 * DAY_MS), attemptCount, acceptedRecipients: [],
+        },
+      },
+    });
+    assert.equal((await fixture.send()).deferred, true);
+    const deadline = now + 8 * DAY_MS;
+    assert.deepEqual(Object.values(fixture.journals()[0].holdUntil), [deadline, deadline]);
+    assert.equal(fixture.emails.length, 0);
+    t.mock.timers.setTime(deadline);
+    assert.equal((await fixture.send()).success, true);
+    assert.equal(fixture.emails.length, 1);
+  });
+}
 
-test("an abandoned first attempt is retried after its five-minute lease", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+test("a first admin visit after 14 days retries only the unconfirmed recipient of an interrupted send", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const confirmed = createHash("sha256").update(recipients[0]).digest("hex");
   const fixture = await setup(t, {
     documents: {
       [deliveryPath]: {
-        conversationId,
-        reason: "user",
-        claimId: "abandoned-claim",
-        state: "sending",
-        messageAt: timestampMillis(dormant().latest_message_created_at),
-        startedAt: new Date(Date.now() - 6 * 60 * 1000),
-        attemptCount: 1,
-        acceptedRecipients: [],
+        state: "sending", messageAt: timestampMillis(dormant().latest_message_created_at),
+        startedAt: new Date(now - 15 * DAY_MS), acceptedRecipients: [confirmed],
       },
     },
   });
   assert.equal((await fixture.send()).success, true);
-  assert.equal(fixture.emails.length, 1);
-  assert.equal(fixture.journals()[0].attemptCount, 2);
-  assert.equal(fixture.journals()[0].state, "sent");
+  assert.deepEqual(fixture.emails.map(({ bcc }) => bcc), [[recipients[1]]]);
+  assert.equal((await fixture.send()).skipped, true);
 });
 
-test("an abandoned second attempt becomes uncertain and waits 14 days", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  const fixture = await setup(t, {
-    documents: {
-      [deliveryPath]: {
-        conversationId,
-        reason: "user",
-        claimId: "abandoned-claim",
-        state: "sending",
-        messageAt: timestampMillis(dormant().latest_message_created_at),
-        startedAt: new Date(Date.now() - 6 * 60 * 1000),
-        attemptCount: 2,
-        acceptedRecipients: [],
-      },
-    },
-  });
-  assert.equal((await fixture.send()).code, "delivery-uncertain");
-  assert.equal(fixture.journals()[0].state, "uncertain");
-  const deadline = Date.now() + 14 * DAY_MS;
-  assert.deepEqual(Object.values(fixture.journals()[0].holdUntil), [deadline, deadline]);
-  assert.equal((await fixture.send()).deferred, true);
-  assert.equal(fixture.emails.length, 0);
-});
-
-test("recovering the second attempt only holds recipients on its SMTP envelope", async (t) => {
+test("recovering an interrupted send only holds the recipients on its SMTP envelope", async (t) => {
   const now = Date.now();
   t.mock.timers.enable({ apis: ["Date"], now });
   const interrupted = createHash("sha256").update(recipients[1]).digest("hex");
@@ -431,14 +432,32 @@ test("recovering the second attempt only holds recipients on its SMTP envelope",
     documents: {
       [deliveryPath]: {
         state: "sending", messageAt: timestampMillis(dormant().latest_message_created_at),
-        startedAt: new Date(now - 5 * 60 * 1000), attemptCount: 2,
-        inFlightRecipients: [interrupted], acceptedRecipients: [],
+        startedAt: new Date(now - DAY_MS), inFlightRecipients: [interrupted], acceptedRecipients: [],
       },
     },
   });
-  await fixture.send();
+  assert.equal((await fixture.send()).deferred, true);
   assert.deepEqual(fixture.emails.map(({ bcc }) => bcc), [[recipients[0]]]);
-  assert.deepEqual(fixture.journals()[0].holdUntil, { [interrupted]: now + 14 * DAY_MS });
+  assert.deepEqual(fixture.journals()[0].holdUntil, { [interrupted]: now + 13 * DAY_MS });
+  t.mock.timers.setTime(now + 13 * DAY_MS);
+  assert.equal((await fixture.send()).success, true);
+  assert.deepEqual(fixture.emails.map(({ bcc }) => bcc), [[recipients[0]], [recipients[1]]]);
+});
+
+test("a lost timestamp starts a single hold on discovery without extending it on each scan", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const fixture = await setup(t, {
+    documents: {
+      [deliveryPath]: { state: "sending", messageAt: timestampMillis(dormant().latest_message_created_at) },
+    },
+  });
+  assert.equal((await fixture.send()).deferred, true);
+  t.mock.timers.setTime(now + DAY_MS);
+  assert.equal((await fixture.send()).deferred, true);
+  assert.equal(fixture.emails.length, 0);
+  t.mock.timers.setTime(now + 14 * DAY_MS);
+  assert.equal((await fixture.send()).success, true);
 });
 
 test("older uncertain journals use 14 days from completion", async (t) => {
@@ -478,6 +497,23 @@ test("user and administrator reminders have independent claims and cooldowns", a
     ["administrator@example.test"]);
   assert.doesNotMatch(JSON.stringify(results), /@|Private Person|<p>|unread messages/);
   assert.equal(fixture.db.documents.get(conversationPath).admin_reminded_at instanceof Date, true);
+});
+
+test("an uncertain administrator email waits 14 days without blocking member reminders", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const fixture = await setup(t, {
+    send: async (mail, attempt) => attempt === 1 ? {} : acceptAll(mail),
+  });
+  assert.equal((await fixture.send("admin")).code, "delivery-uncertain");
+  assert.equal((await fixture.send("user")).success, true);
+  t.mock.timers.setTime(now + 14 * DAY_MS - 1);
+  assert.equal((await fixture.send("admin")).deferred, true);
+  assert.equal(fixture.emails.length, 2);
+  t.mock.timers.setTime(now + 14 * DAY_MS);
+  assert.equal((await fixture.send("admin")).success, true);
+  assert.deepEqual(fixture.emails.map(({ to, bcc }) => to || bcc),
+    [["administrator@example.test"], recipients, ["administrator@example.test"]]);
 });
 
 test("the transaction rechecks recent activity, deleted conversations, and invalid dates", async (t) => {

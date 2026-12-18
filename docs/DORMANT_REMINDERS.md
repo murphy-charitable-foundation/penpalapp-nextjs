@@ -32,36 +32,29 @@ recording `sending`. SMTP runs outside the transaction so Firestore transaction
 retries cannot resend the message. Member reminders use BCC to hide participants'
 email addresses from each other. The administrator receives a separate, direct email.
 
-| State | Meaning | Automatic retry |
+| State | Meaning | Eligibility on an admin scan |
 | --- | --- | --- |
-| `sending` | A process claimed delivery; completion has not been recorded | After the 5-minute lease, the next run uses the remaining attempt |
-| `retryable` | SMTP explicitly rejected delivery or failed before sending | On the next run, only recipients without recorded acceptance |
-| `uncertain` | SMTP may have accepted delivery but acknowledgment is incomplete | After 14 days, on the next run |
+| `sending` | A process claimed delivery | Wait for the 5-minute lease to expire, then treat interrupted recipients as uncertain |
+| `retryable` | At least one recipient had a definite failure | Retry only recipients whose delivery definitely failed or whose hold has expired |
+| `uncertain` | SMTP may have accepted delivery but confirmation is missing | First eligible scan after a 14-day hold |
 | `sent` | All intended recipients were accepted by SMTP | After the normal reminder interval |
 
-The journal stores accepted recipient hashes, timestamps, and coordination
-metadata; it does not store email bodies or raw recipient addresses. Successful
-completion updates both the journal and the conversation's `*_reminded_at` in
-one transaction. A partially rejected email can retry its remaining recipients
-without resending to those already accepted, for the same latest message.
+Each scan makes at most one SMTP attempt per conversation and reminder type.
+The journal tracks recipient hashes and deadlines without storing email bodies
+or raw addresses. Confirmed recipients stay excluded from retries for that
+reminder. Once SMTP accepts all recipients, one transaction updates the journal
+and the conversation's `*_reminded_at`.
 
-SMTP acceptance does not guarantee inbox delivery. We accept a risk of duplicate
-email when the server accepts a message but the acknowledgment or Firestore
-write fails. To reduce missed reminders, the helper records confirmed recipients
-and immediately retries only the ambiguous recipients once. If the second
-attempt is still ambiguous, it records `uncertain` and waits at least 14 days.
-Confirmed recipients are skipped on subsequent retries for the same reminder.
-The journal tracks each uncertain recipient’s
-deadline by address hash. When a batch contains both a definite rejection and
-an uncertain outcome, it stays `retryable` for the rejected recipient. Retrying
-that recipient preserves the other recipient’s original deadline. The 14-day
-hold makes a recipient eligible on the next scan at or after that deadline.
+A lost reply can mean the server already accepted the email. To reduce duplicates,
+wait 14 days before trying that recipient again. An explicit rejection or a known
+failure before sending can be retried on the next scan, independently of another
+recipient's hold. SMTP acceptance alone cannot guarantee inbox delivery.
 
-A `sending` claim has a 5-minute lease. The next endpoint run after the lease
-uses the remaining attempt. If the second attempt was already started when the
-process stopped, the claim becomes `uncertain` and receives the 14-day retry delay.
-The SMTP transport timeouts are 30 seconds. Explicitly known pre-send failures and
-SMTP rejections remain `retryable` on the next run.
+If a process stops before recording the result, the next scan after the
+five-minute lease applies the same 14-day hold to the interrupted recipients.
+The deadline is measured from the original attempt. If its timestamp is missing,
+the first scan that finds the interrupted send records a deadline once. A later
+scan never extends an existing hold just because the admin opened the page.
 
 ## Access and validation
 
