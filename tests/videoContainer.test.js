@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as MP4Box from "mp4box";
-import { inspectSource, muxVideo, readSample, releaseSource } from "../app/utils/compressMedia/videoContainer.js";
+import { inspectMp4Audio, inspectSource, muxVideo, readSample, releaseSource } from "../app/utils/compressMedia/videoContainer.js";
 
 // Small synthetic encoded payloads exercise container integrity. The browser
 // harness separately decodes real AVC/HEVC/AAC fixtures and verifies unchanged audio.
@@ -89,6 +89,12 @@ async function encodedSource(source) {
     }))),
   };
 }
+
+test("audio-only validation rejects MP4 video even when it contains an audio track", async () => {
+  for (const audio of [true, false]) {
+    await assert.rejects(inspectMp4Audio(fixture({ audio })), /audio and no video/);
+  }
+});
 
 test("metadata parsing skips large media payloads and returns no encoded samples", async () => {
   class ObservedBlob extends Blob {

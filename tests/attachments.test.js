@@ -31,6 +31,10 @@ async function loadAttachments(t, state = {}) {
     assert(source.includes(target), `Expected dependency ${specifier}`);
     source = source.replace(target, `from ${JSON.stringify(replacement)}`);
   }
+  source = source.replace(
+    'import("./compressMedia/videoContainer.js")',
+    `import(${JSON.stringify(new URL("../app/utils/compressMedia/videoContainer.js", import.meta.url).href)})`,
+  );
   // Run the actual upload integration, substituting only external dependencies.
   return import(dataModule(source));
 }
@@ -127,15 +131,29 @@ test("dropped attachments use the shared type and PDF safety checks", async (t) 
 
 test("M4A files with missing or generic MIME types are normalized for upload", async (t) => {
   const { validateAttachmentFiles } = await loadAttachments(t);
+  const audio = await readFile(new URL("./fixtures/silence.m4a", import.meta.url));
   for (const type of ["", "application/octet-stream"]) {
-    const original = new File(["audio"], "Voice.M4A", { type, lastModified: 123 });
+    const original = new File([audio], "Voice.M4A", { type, lastModified: 123 });
     const { accepted: [result] } = await validateAttachmentFiles([original]);
     assert.equal(result.mediaKind, "audio");
     assert.equal(result.preserveOriginalAudio, true);
     assert.equal(result.file.name, original.name);
     assert.equal(result.file.type, "audio/mp4");
     assert.equal(result.file.lastModified, original.lastModified);
-    assert.equal(await result.file.text(), await original.text());
+    assert.deepEqual(await result.file.arrayBuffer(), await original.arrayBuffer());
+  }
+});
+
+test("invalid files renamed to M4A are rejected when MIME type is missing or generic", async (t) => {
+  const { validateAttachmentFiles } = await loadAttachments(t);
+  const audio = await readFile(new URL("./fixtures/silence.m4a", import.meta.url));
+  for (const type of ["", "application/octet-stream"]) {
+    for (const contents of ["not audio", audio.subarray(0, 24), audio.subarray(0, audio.length - 1)]) {
+      const file = new File([contents], "fake.m4a", { type });
+      const { accepted, errors } = await validateAttachmentFiles([file]);
+      assert.deepEqual(accepted, []);
+      assert.deepEqual(errors, ["fake.m4a: Please select a valid M4A audio file."]);
+    }
   }
 });
 
@@ -159,10 +177,11 @@ test("file drops reject directories and unreadable entries without losing valid 
 
 test("mixed file drops queue valid attachments and report each rejection", async (t) => {
   const { createAttachmentFromFile, getDroppedAttachmentFiles, validateAttachmentFiles } = await loadAttachments(t);
+  const audio = await readFile(new URL("./fixtures/silence.m4a", import.meta.url));
   const files = [
     new File(["image"], "photo.png", { type: "image/png" }),
     new File(["text"], "notes.txt", { type: "text/plain" }),
-    new File(["audio"], "voice.m4a"),
+    new File([audio], "voice.m4a"),
     new File(["not a PDF"], "invalid.pdf", { type: "application/pdf" }),
   ];
   const transfer = {

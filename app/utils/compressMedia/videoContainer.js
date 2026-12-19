@@ -136,6 +136,23 @@ function containsSample(ranges, sample) {
   return range && sample.offset + sample.size <= range[1];
 }
 
+// Check the container and sample references without decoding the audio payload.
+export async function inspectMp4Audio(blob) {
+  const MP4Box = await loadMp4Box();
+  const { parser, mediaRanges } = await parseMetadata(blob, {}, MP4Box);
+  const info = parser.getInfo();
+  const tracks = parser.moov.traks;
+  const audioTracks = tracks.filter((track) => track.mdia.hdlr.handler === "soun");
+  assert(audioTracks.length > 0 && info.audioTracks.length === audioTracks.length
+    && info.videoTracks.length === 0, "MP4 must contain audio and no video");
+  for (const track of audioTracks) {
+    assert(track.samples.length > 0 && track.samples.every((sample) =>
+      Number.isSafeInteger(sample.offset) && sample.offset >= 0
+      && Number.isSafeInteger(sample.size) && sample.size > 0
+      && containsSample(mediaRanges, sample)), "Invalid MP4 audio samples");
+  }
+}
+
 function sampleMetadata(track, ranges) {
   // Reconstruct ordinary sample-table timestamps directly. MP4Box 2.4.1's
   // buildTrakSampleLists has boundary errors for variable-duration stts runs.

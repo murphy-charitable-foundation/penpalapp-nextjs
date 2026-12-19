@@ -225,14 +225,25 @@ export const validateAttachmentFiles = async (files) => {
     selected.push(file);
   }
   const results = await Promise.all(
-    selected.map((file) => {
+    selected.map(async (file) => {
       if (
         (file?.type === "" || file?.type === "application/octet-stream") &&
         /\.m4a$/i.test(file.name)
       ) {
+        if (!file.size) return { error: "This file is empty.", file };
+        if (file.size > MAX_IMPORTED_AUDIO_SIZE_BYTES) {
+          return { error: "Audio files must be 25 MiB or smaller.", file };
+        }
+        const { inspectMp4Audio } = await import("./compressMedia/videoContainer.js");
+        try {
+          await inspectMp4Audio(file);
+        } catch {
+          return { error: "Please select a valid M4A audio file.", file };
+        }
         file = new File([file], file.name, { type: "audio/mp4", lastModified: file.lastModified });
       }
-      return validateAttachmentFile(file, { importedAudio: true }).then((result) => ({ ...result, file }));
+      const result = await validateAttachmentFile(file, { importedAudio: true });
+      return { ...result, file };
     }),
   );
   const accepted = [];
