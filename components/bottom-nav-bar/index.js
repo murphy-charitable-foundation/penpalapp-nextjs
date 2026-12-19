@@ -76,7 +76,7 @@ export default function NavBar() {
   };
 
   const navLinks = [
-    { href: "/profile", icon: <FaUserAlt />, label: "Profile" },
+    { href: "/profile", icon: <FaUserAlt />, label: "My Profile" },
     userType !== "child" && {
       href: "/discovery",
       icon: <FaCompass />,
