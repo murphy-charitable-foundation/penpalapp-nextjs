@@ -12,6 +12,7 @@ import {
   FaInbox,
   FaBars,
   FaSignOutAlt,
+  FaChild,
   FaUserPlus,
 } from "react-icons/fa";
 
@@ -92,8 +93,14 @@ export default function NavBar() {
           },
           {
             href: "/create-child-profile",
-            icon: <FaUserPlus />,
+            icon: <FaChild />,
             label: "New child",
+          },
+          {
+            href: `https://console.firebase.google.com/project/${auth.app.options.projectId}/authentication/users`,
+            icon: <FaUserPlus />,
+            label: "New international buddy",
+            external: true,
           },
         ]
       : []),
@@ -140,7 +147,21 @@ export default function NavBar() {
             className="absolute bottom-full right-0 mb-3 w-48 bg-blue-200 rounded-xl shadow-lg p-2"
             onClick={(e) => e.stopPropagation()}
           >
-            {navLinks.map((link) => (
+            {navLinks.map((link) => link.external ? (
+              <a
+                key={link.label}
+                role="menuitem"
+                href={link.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`${link.label} (opens in a new tab)`}
+                onClick={() => setIsMenuOpen(false)}
+                className="flex items-center gap-2 p-2 hover:bg-blue-400/50 rounded-lg w-full"
+              >
+                {link.icon}
+                <span className="text-sm">{link.label}</span>
+              </a>
+            ) : (
               <button
                 key={link.label || link.href}
                 role="menuitem"
