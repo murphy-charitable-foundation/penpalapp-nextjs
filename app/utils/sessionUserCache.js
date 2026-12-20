@@ -24,6 +24,29 @@ const storageKey = (uid) => `cached-user-${uid}`;
 // Track pending writes so clearing the cache invalidates them.
 const pendingWrites = new Map();
 
+// Share cache invalidation across browser tabs.
+const versionKey = (uid) => `profile-version:${uid}`;
+const allVersionKey = 'profile-cache-generation';
+
+const readVersion = (uid) => {
+  try {
+    return JSON.stringify([
+      localStorage.getItem(allVersionKey),
+      localStorage.getItem(versionKey(uid)),
+    ]);
+  } catch {
+    return null;
+  }
+};
+
+const bumpVersion = (key) => {
+  try {
+    localStorage.setItem(key, crypto.randomUUID());
+  } catch {
+    // Still attempt to clear cached data if storage is unavailable.
+  }
+};
+
 /** How long a cached entry is considered fresh (5 minutes). */
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -99,6 +122,9 @@ export const setCachedUser = async (
 ) => {
   if (!uid || !isRequestValid()) return;
 
+  const version = readVersion(uid);
+  if (version === null) return;
+
   const token = Symbol();
   pendingWrites.set(uid, token);
 
@@ -110,7 +136,11 @@ export const setCachedUser = async (
 
     const encrypted = await encryptData(envelope, uid);
 
-    if (!isRequestValid() || pendingWrites.get(uid) !== token) {
+    if (
+      !isRequestValid() ||
+      readVersion(uid) !== version ||
+      pendingWrites.get(uid) !== token
+    ) {
       return;
     }
 
@@ -137,6 +167,7 @@ export const clearCachedUser = (uid) => {
   try {
     if (!uid) return;
     pendingWrites.delete(uid);
+    bumpVersion(versionKey(uid));
     localStorage.removeItem(storageKey(uid));
   } catch {
     // Fail silently.
@@ -147,6 +178,7 @@ export const clearCachedUser = (uid) => {
 export const clearAllCachedUsers = () => {
   try {
     pendingWrites.clear();
+    bumpVersion(allVersionKey);
 
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const key = localStorage.key(i);
@@ -175,6 +207,13 @@ export const getUserData = async (
   userDocRef,
   isRequestValid = () => true
 ) => {
+  const version = readVersion(uid);
+
+  const canWrite = () =>
+    isRequestValid() &&
+    version !== null &&
+    readVersion(uid) === version;
+
   const cachedUser = await getCachedUser(uid);
   if (!isRequestValid()) return null;
 
@@ -196,7 +235,7 @@ export const getUserData = async (
       return null;
     }
 
-    await setCachedUser(uid, fetchedUserData, isRequestValid);
+    await setCachedUser(uid, fetchedUserData, canWrite);
     if (!isRequestValid()) return null;
 
     return fetchedUserData;
