@@ -13,7 +13,6 @@ import {
   fetchRecipients,
   getMessageSummary,
 } from "../utils/conversationsFunctions";
-import { getUserPfp } from "../utils/avatarUtils";
 
 import InboxSkeleton from "../../components/loading/InboxSkeleton";
 import ProfileHeader from "../../components/general/message/ProfileHeader";
@@ -26,14 +25,21 @@ import { usePageAnalytics } from "../useAnalytics";
 const toDateValue = (date) => date?.toDate?.() || date || new Date(0);
 
 export default function Home() {
-  const [userName, setUserName] = useState("");
   const [conversations, setConversations] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [, setError] = useState("");
-  const [profileImage, setProfileImage] = useState("");
-  const [userId, setUserId] = useState("");
-  const { user, userData, loading: userLoading } = useUser();
-  
+
+  const {
+    user,
+    userData,
+    displayName,
+    profileImage,
+    loading: userLoading,
+  } = useUser();
+
+  const uid = user?.uid;
+  const hasProfile = !!userData;
+
   usePageAnalytics("/inbox");
 
   const getConversations = useCallback(async (uid) => {
@@ -89,12 +95,12 @@ export default function Home() {
     let active = true;
 
     const fetchData = async () => {
-      if (userLoading || !user) {
+      if (userLoading || !uid) {
         setIsLoading(true);
         return;
       }
 
-      if (!userData) {
+      if (!hasProfile) {
         setIsLoading(false);
         return;
       }
@@ -102,33 +108,15 @@ export default function Home() {
       setIsLoading(true);
 
       try {
-        const uid = user.uid;
-        setUserId(uid);
-
-        setUserName(userData.first_name || "Unknown User");
-
-        try {
-          const downloaded = await getUserPfp(uid);
-          if (active) {
-            setProfileImage(downloaded || "");
-          }
-        } catch (error) {
-          if (active) {
-            logError(error, {
-              description: "Failed to load profile image",
-            });
-            setProfileImage("");
-          }
-        }
-
         const userConversations = await getConversations(uid);
+
         if (active) {
           setConversations(userConversations);
         }
       } catch (err) {
         if (active) {
           logError(err, {
-            description: "Error loading user data and conversations",
+            description: "Error loading conversations",
           });
           setError("Failed to load data.");
         }
@@ -140,16 +128,17 @@ export default function Home() {
     };
 
     fetchData();
+
     return () => {
       active = false;
     };
-  }, [user, userData, userLoading, getConversations]);
+  }, [uid, hasProfile, userLoading, getConversations]);
 
   if (userLoading || isLoading) {
     return <InboxSkeleton />;
   }
 
-  if (user && !userData) {
+  if (uid && !hasProfile) {
     return (
       <div className="flex h-screen items-center justify-center">
         <p role="alert">
@@ -173,9 +162,9 @@ export default function Home() {
             onClick={() => logButtonEvent("Open profile", "/inbox")}
           >
             <ProfileHeader
-              userName={userName}
+              userName={displayName || "Unknown User"}
               profileImage={profileImage}
-              id={userId}
+              id={uid}
               showCountry={false}
             />
           </div>
