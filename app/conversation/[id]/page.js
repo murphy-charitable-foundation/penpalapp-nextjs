@@ -326,7 +326,9 @@ function Conversation({ id, user }) {
         );
         replaceDraftAttachmentViewer(previewAttachment);
       } catch (error) {
-        console.error("Failed to preview draft attachment:", error);
+        logError(error, {
+          description: "Failed to preview draft attachment",
+        });
       }
     },
     [editingMessageId, id, replaceDraftAttachmentViewer],
@@ -561,7 +563,9 @@ function Conversation({ id, user }) {
         fileName: att.fileName,
       });
     } catch (error) {
-      console.error("Error during attachment deletion:", error);
+      logError(error, {
+        description: "Error during attachment deletion",
+      });
       if (error?.code === "storage/unauthorized") {
         alert("The attachment was removed from the draft, but permission to delete the stored file was denied.");
       }
@@ -667,7 +671,9 @@ function Conversation({ id, user }) {
 
         return savedDraft;
       } catch (error) {
-        console.error("❌ saveDraft error:", error);
+        logError(error, {
+          description: "saveDraft error",
+        });
 
         if (error?.code === "permission-denied") {
           alert("Permission denied. Please check your access rights.");
@@ -783,7 +789,6 @@ function Conversation({ id, user }) {
           await saveDraft(newContent);
           setIsSendButtonDisabled(false);
         } catch (error) {
-          console.error("❌ Failed to save empty draft:", error);
           logError(error, {
             description: "Failed to save empty draft:",
           });
@@ -809,6 +814,8 @@ function Conversation({ id, user }) {
     if (isSending || !editingMessageId) {
       return;
     }
+
+    logButtonEvent("Update message clicked", "/conversation/[id]");
 
     setIsSending(true);
 
@@ -894,7 +901,9 @@ function Conversation({ id, user }) {
         scrollToBottom(true);
       }, 100);
     } catch (error) {
-      console.error("❌ handleUpdateMessage error:", error);
+      logError(error, {
+        description: "handleUpdateMessage error",
+      });
 
       if (error?.code === "permission-denied") {
         alert(
@@ -928,6 +937,8 @@ function Conversation({ id, user }) {
     if (isSending) {
       return;
     }
+
+    logButtonEvent("Send message clicked", "/conversation/[id]");
 
     if (draftTimer) {
       clearTimeout(draftTimer);
@@ -971,7 +982,6 @@ function Conversation({ id, user }) {
         messageRef = doc(messagesRef);
         await setDoc(messageRef, messageDataWithAttachments);
       }
-
       // Clear states
       setMessageContent("");
       setDraft(null);
@@ -1030,6 +1040,8 @@ function Conversation({ id, user }) {
   };
 
   const handleCloseMessage = async () => {
+    logButtonEvent("Close conversation clicked", "/conversation/[id]");
+
     if (isSendButtonDisabled || isUpdatingFirebase) {
       return;
     }
@@ -1080,6 +1092,7 @@ function Conversation({ id, user }) {
   };
 
   const handleConfirmClose = async () => {
+    logButtonEvent("Confirm close dialog clicked", "/conversation/[id]");
     if (!editingMessageId && pendingAttachmentsRef.current.some(isAttachmentProcessing)) return;
     setShowCloseDialog(false);
 
@@ -1099,6 +1112,7 @@ function Conversation({ id, user }) {
   };
 
   const handleContinueEditing = () => {
+    logButtonEvent("Stay on page clicked", "/conversation/[id]");
     setShowCloseDialog(false);
     setIsEditing(true);
 
@@ -1122,7 +1136,9 @@ function Conversation({ id, user }) {
       try {
         await saveDraft(messageContent);
       } catch (error) {
-        console.error("❌ Failed to save draft before editing message:", error);
+        logError(error, {
+          description: "Failed to save draft before editing message",
+        });
 
         const confirmSwitch = window.confirm(
           "Failed to save your draft. Do you want to continue editing this message? Your current draft may be lost.",
@@ -1176,6 +1192,7 @@ function Conversation({ id, user }) {
   };
 
   const handleReplyClick = async () => {
+    logButtonEvent("Reply composer clicked", "/conversation/[id]");
     if (editingMessageIdRef.current) return;
     setIsEditing(true);
 
@@ -1222,7 +1239,9 @@ function Conversation({ id, user }) {
           setHasDraftContent(false);
         }
       } catch (error) {
-        console.error("❌ Error fetching draft:", error);
+        logError(error, {
+          description: "Error fetching draft",
+        });
         setMessageContent("");
         setPendingAttachments([]);
         setHasDraftContent(false);
@@ -1315,7 +1334,9 @@ function Conversation({ id, user }) {
           const conversationDoc = await getDoc(conversationRef);
 
           if (!conversationDoc.exists()) {
-            console.error("❌ Conversation does not exist:", id);
+            logError(new Error("Conversation does not exist"), {
+              description: `Conversation does not exist: ${id}`,
+            });
             return;
           }
 
@@ -1334,7 +1355,9 @@ function Conversation({ id, user }) {
               const downloaded = await getUserPfp(currentUser.uid);
               setProfileImage(downloaded || "");
             } catch (error) {
-              console.error("Failed to load profile image", error);
+              logError(error, {
+                description: "Failed to load profile image",
+              });
               setProfileImage("");
             }
           }
@@ -1468,7 +1491,6 @@ function Conversation({ id, user }) {
             setAllMessages([]);
           }
         } catch (error) {
-          console.error("❌ INITIALIZATION ERROR:", error);
           logError(error, {
             description: "INITIALIZATION ERROR:",
           });

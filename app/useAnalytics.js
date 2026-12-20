@@ -26,7 +26,7 @@ import {
   logPageView,
   logError,
   logDeadClick,
-  logInternetDisconnection,
+  logInternetOffline,
   logLoadingTime,
 } from "./utils/analytics";
 import { useReportWebVitals } from "next/web-vitals";
@@ -644,12 +644,12 @@ const usePageAnalytics = (pagePath) => {
           target.id,
           target.getAttribute("aria-label"),
           {
-            deadness_score: deadnessScore,
-            ruleset_id: DEAD_CLICK_RULESET_ID,
-            outcome_present: hasOutcome,
-            network_signal: signals.networkRequestStarted,
-            route_signal: signals.routeTransitionObserved,
-            mutation_signal: signals.stateMutationNearTarget,
+            dead_click_deadness_score: deadnessScore,
+            dead_click_ruleset_id: DEAD_CLICK_RULESET_ID,
+            dead_click_outcome_present: hasOutcome,
+            dead_click_network_signal: signals.networkRequestStarted,
+            dead_click_route_signal: signals.routeTransitionObserved,
+            dead_click_mutation_signal: signals.stateMutationNearTarget,
           }
         );
       };
@@ -745,18 +745,23 @@ class GlobalTracker {
   addErrorListeners() {
     // Handle regular uncaught errors
     window.onerror = (message, source, lineno, colno, error) => {
-      logError(error || new Error(message), {
-        type: "uncaught_error",
-        source: source,
-        line: lineno,
-        column: colno
-      });
+      // `error` is null for cross-origin/script-load failures; fall back to the raw details.
+      logError(
+        error || {
+          message: typeof message === "string" ? message : "Script error",
+          filename: source,
+          lineno,
+          colno,
+        },
+        { description: String(message), source: "window.onerror" }
+      );
     };
 
     // Handle unhandled promise rejections
     window.onunhandledrejection = (event) => {
       logError(event.reason, {
-        type: "unhandled_promise_rejection",
+        description: "unhandled_promise_rejection",
+        source: "unhandled_rejection",
       });
     };
   }
@@ -782,7 +787,7 @@ class GlobalTracker {
         0,
         Math.round((Date.now() - this.disconnectionStartTime) / 1000)
       );
-      logInternetDisconnection(duration, true);
+      logInternetOffline(duration);
       this.disconnectionStartTime = null;
       SafeStorage.removeItem(storageKey);
     };
@@ -791,7 +796,6 @@ class GlobalTracker {
       if (this.disconnectionStartTime) return;
       this.disconnectionStartTime = Date.now();
       SafeStorage.setItem(storageKey, this.disconnectionStartTime);
-      logInternetDisconnection(0, false);
     };
 
     if (navigator.onLine) {

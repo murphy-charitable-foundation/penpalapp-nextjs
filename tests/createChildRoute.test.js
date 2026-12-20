@@ -12,7 +12,7 @@ const imports = {
     "next/server": import.meta.resolve("next/server.js"),
     "../../utils/requireAdmin": guard,
     "../../firebaseAdmin": import.meta.url,
-    "../../utils/analytics": import.meta.url,
+    "../../utils/serverAnalytics.mjs": import.meta.url,
   },
   [guard]: { "../firebaseAdmin": import.meta.url },
 };

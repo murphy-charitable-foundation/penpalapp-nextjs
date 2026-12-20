@@ -101,7 +101,7 @@ export default function CreateAccount() {
         await updatePassword(user, password);
       } catch (error) {
         if (error.code == "auth/requires-recent-login") {
-          console.error("Account creation timed out: ", error.message);
+          logError(error, {description: "Account creation timed out"});
           setIsDialogOpen(true);
           setDialogTitle("Oops!");
           setDialogMessage(
@@ -111,7 +111,6 @@ export default function CreateAccount() {
           router.push("/login");
           return;
         } else {
-          console.error("Failed to change password: ", error.message);
           throw error;
         }
       }
