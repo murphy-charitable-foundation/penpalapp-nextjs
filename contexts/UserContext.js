@@ -5,6 +5,7 @@ import { doc } from 'firebase/firestore';
 import { useRouter, usePathname } from 'next/navigation';
 import { auth, db } from '../app/firebaseConfig';
 import { getUserPfp } from '../app/utils/avatarUtils';
+import { setAnalyticsUserType } from '../app/utils/analytics';
 import LoadingSpinner from '../components/loading/LoadingSpinner';
 import { PUBLIC_PATHS } from "../app/utils/publicPaths";
 import {
@@ -30,7 +31,9 @@ export function UserProvider({ children }) {
 
   const applyUserData = (data) => {
     setUserData(data);
-    setUserType(data.user_type || 'Unknown Type');
+    const fetchedUserType = data.user_type || 'Unknown Type';
+    setUserType(fetchedUserType);
+    setAnalyticsUserType(fetchedUserType);
     setDisplayName(data.first_name || '');
   };
 
@@ -131,6 +134,7 @@ export function UserProvider({ children }) {
         setDisplayName('');
         setProfileImage('');
         setUserDocRef(null);
+        setAnalyticsUserType(null);
 
         if (!PUBLIC_PATHS.includes(pathname)) {
           router.push('/login');
