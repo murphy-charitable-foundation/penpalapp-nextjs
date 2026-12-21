@@ -118,13 +118,19 @@ export default function NavBar() {
     >
       <button
         onClick={() => {
-          logButtonEvent("inbox", "bottom-nav-bar");
-          handleNavigation("/inbox");
+          logButtonEvent(isAdmin ? "Admin" : "inbox", "bottom-nav-bar");
+          handleNavigation(isAdmin ? "/admin" : "/inbox");
         }}
         className="flex flex-col items-center hover:bg-blue-400/40 rounded-xl p-2 transition"
       >
-        <FaInbox className="h-4 w-4" />
-        <span className="text-sm">Inbox</span>
+        {isAdmin ? (
+          <FaUserAlt className="h-4 w-4" />
+        ) : (
+          <FaInbox className="h-4 w-4" />
+        )}
+        <span className="text-sm">
+          {isAdmin ? "Admin" : "Inbox"}
+        </span>
       </button>
 
       {userType !== "child" && (
