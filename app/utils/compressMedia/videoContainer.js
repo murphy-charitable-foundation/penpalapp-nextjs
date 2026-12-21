@@ -37,11 +37,11 @@ function serialize(box, MP4Box) {
 
 // Reject declared sample counts before MP4Box expands constant-size sample
 // tables. A small metadata box can otherwise allocate millions of objects.
-function countDeclaredSamples(buffer, maximum) {
+function prepareSampleTables(buffer, maximum, audioTables) {
   const view = new DataView(buffer);
   let count = 0;
   const containers = new Set(["moov", "trak", "mdia", "minf", "stbl", "moof", "traf"]);
-  const walk = (start, end, depth) => {
+  const walk = (start, end, depth, trackStart) => {
     assert(depth <= 8, "MP4 metadata nesting exceeds compression budget");
     for (let offset = start; offset < end;) {
       assert(offset + 8 <= end, "Truncated MP4 metadata header");
@@ -59,9 +59,22 @@ function countDeclaredSamples(buffer, maximum) {
       if (type === "stsz" || type === "stz2" || type === "trun") {
         const countOffset = data + (type === "trun" ? 4 : 8);
         assert(countOffset + 4 <= offset + size, "Truncated MP4 sample count");
-        count += view.getUint32(countOffset);
-        assert(count <= maximum, "Video has too many samples to compress safely");
-      } else if (containers.has(type)) walk(data, offset + size, depth + 1);
+        const entries = view.getUint32(countOffset);
+        if (audioTables && trackStart != null && type !== "trun" && entries > maximum - count) {
+          // This buffer is a private copy of the moov metadata. Mark just the
+          // size table as padding so MP4Box doesn't expand it into JS objects.
+          // The original Blob is never modified. Track offsets are relative to moov.
+          assert(!audioTables.has(trackStart), "Duplicate MP4 sample size table");
+          const table = new DataView(buffer, data, offset + size - data);
+          audioTables.set(trackStart, audioSampleSizes(type, table, entries));
+          view.setUint32(offset + 4, 0x66726565); // free
+        } else {
+          count += entries;
+          assert(count <= maximum, "Video has too many samples to compress safely");
+        }
+      } else if (containers.has(type)) {
+        walk(data, offset + size, depth + 1, type === "trak" ? offset : trackStart);
+      }
       offset += size;
     }
   };
@@ -71,7 +84,7 @@ function countDeclaredSamples(buffer, maximum) {
 
 // Read top-level box headers and skip mdat payloads entirely. This also handles
 // phone MOVs with moov at the end without retaining the intervening video.
-async function parseMetadata(blob, options, MP4Box) {
+async function parseMetadata(blob, options, MP4Box, audioTables) {
   const parser = MP4Box.createFile(false);
   const bounds = limits(options);
   const mediaRanges = [];
@@ -109,7 +122,8 @@ async function parseMetadata(blob, options, MP4Box) {
       metadataBytes += size;
       assert(metadataBytes <= bounds.metadata, "MP4 metadata exceeds compression budget");
       buffer = await blob.slice(offset, offset + size).arrayBuffer();
-      declaredSamples += countDeclaredSamples(buffer, bounds.samples - declaredSamples);
+      declaredSamples += prepareSampleTables(buffer, bounds.samples - declaredSamples,
+        type === "moov" ? audioTables : undefined);
     }
     buffer.fileStart = offset;
     parser.appendBuffer(buffer);
@@ -136,17 +150,71 @@ function containsSample(ranges, sample) {
   return range && sample.offset + sample.size <= range[1];
 }
 
+// Read sample sizes directly from the compact table, without an array per track.
+function audioSampleSizes(type, table, count) {
+  assert(table.getUint8(0) === 0, "Unsupported MP4 sample size version");
+  const fixed = type === "stsz" ? table.getUint32(4) : 0;
+  const bits = type === "stsz" ? 32 : table.getUint8(7);
+  assert(type === "stsz" || [4, 8, 16].includes(bits), "Invalid MP4 audio size field");
+  assert(fixed || 12 + Math.ceil(count * bits / 8) <= table.byteLength, "Truncated MP4 sample sizes");
+  function sizeAt(i) {
+    if (bits === 32) return table.getUint32(12 + i * 4);
+    if (bits === 16) return table.getUint16(12 + i * 2);
+    if (bits === 8) return table.getUint8(12 + i);
+    const pair = table.getUint8(12 + (i >> 1));
+    return i % 2 ? pair & 15 : pair >> 4;
+  }
+  return { fixed, count, sizeAt };
+}
+
+function checkAudioChunks(stbl, { fixed, count, sizeAt }, ranges) {
+  assert(!stbl.stsz && !stbl.stz2, "Duplicate MP4 sample size table");
+  const offsets = (stbl.stco || stbl.co64).chunk_offsets;
+  const { first_chunk, samples_per_chunk, sample_description_index } = stbl.stsc;
+  assert(first_chunk[0] === 1, "Missing MP4 audio chunks");
+  let sample = 0;
+  for (let run = 0; run < first_chunk.length; run++) {
+    const begin = first_chunk[run] - 1;
+    const end = run + 1 < first_chunk.length ? first_chunk[run + 1] - 1 : offsets.length;
+    const perChunk = samples_per_chunk[run];
+    const description = sample_description_index[run];
+    assert(begin >= 0 && begin < end && end <= offsets.length && perChunk > 0
+      && description > 0 && description <= stbl.stsd.entries.length, "Invalid MP4 audio chunk map");
+    for (let chunk = begin; chunk < end; chunk++) {
+      const next = sample + perChunk;
+      assert(next <= count, "Missing MP4 audio samples");
+      let size = perChunk * fixed;
+      if (!fixed) {
+        for (let i = sample; i < next; i++) {
+          const length = sizeAt(i);
+          assert(length > 0, "Empty MP4 audio sample");
+          size += length;
+        }
+      }
+      const offset = offsets[chunk];
+      assert(Number.isSafeInteger(offset) && Number.isSafeInteger(size)
+        && containsSample(ranges, { offset, size }), "Invalid MP4 audio chunk");
+      sample = next;
+    }
+  }
+  assert(sample === count, "Incomplete MP4 audio chunk map");
+}
+
 // Check the container and sample references without decoding the audio payload.
 export async function inspectMp4Audio(blob) {
   const MP4Box = await loadMp4Box();
-  const { parser, mediaRanges } = await parseMetadata(blob, {}, MP4Box);
+  const audioTables = new Map();
+  const { parser, mediaRanges } = await parseMetadata(blob, {}, MP4Box, audioTables);
   const info = parser.getInfo();
   const tracks = parser.moov.traks;
   const audioTracks = tracks.filter((track) => track.mdia.hdlr.handler === "soun");
   assert(audioTracks.length > 0 && info.audioTracks.length === audioTracks.length
     && info.videoTracks.length === 0, "MP4 must contain audio and no video");
   for (const track of audioTracks) {
-    assert(track.samples.length > 0 && track.samples.every((sample) =>
+    const sizes = audioTables.get(track.start - parser.moov.start);
+    if (sizes) checkAudioChunks(track.mdia.minf.stbl, sizes, mediaRanges);
+    // Fragments use trun tables and still go through MP4Box's guarded path.
+    assert((sizes || track.samples.length > 0) && track.samples.every((sample) =>
       Number.isSafeInteger(sample.offset) && sample.offset >= 0
       && Number.isSafeInteger(sample.size) && sample.size > 0
       && containsSample(mediaRanges, sample)), "Invalid MP4 audio samples");

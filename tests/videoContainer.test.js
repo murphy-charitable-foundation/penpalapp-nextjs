@@ -1,4 +1,5 @@
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import * as MP4Box from "mp4box";
 import { inspectMp4Audio, inspectSource, muxVideo, readSample, releaseSource } from "../app/utils/compressMedia/videoContainer.js";
@@ -235,4 +236,55 @@ test("mux refuses missing tail frames and timestamp gaps", async () => {
   const gapped = await encodedSource(source);
   gapped.samples[1].timestamp++;
   await assert.rejects(muxVideo(source, gapped), /timeline/);
+});
+
+// Extend the fixture's one audio chunk without checking in a long recording.
+// The validation reads sample references only. No playback is needed.
+async function longAudioFixture(fixed = false) {
+  const data = await readFile(new URL("./fixtures/silence.m4a", import.meta.url));
+  const count = 101251;
+  const sizes = Buffer.alloc(fixed ? 0 : count * 4);
+  if (!fixed) for (let i = 0; i < count; i++) sizes.writeUInt32BE(4, i * 4);
+  const sizeBox = data.indexOf("stsz") - 4;
+  const oldEnd = sizeBox + data.readUInt32BE(sizeBox);
+  const header = Buffer.concat([data.subarray(0, sizeBox + 20), sizes,
+    data.subarray(oldEnd, data.indexOf("mdat") + 4)]);
+  for (const name of ["moov", "trak", "mdia", "minf", "stbl", "stsz"]) {
+    const offset = header.indexOf(name) - 4;
+    header.writeUInt32BE(header.readUInt32BE(offset) + sizeBox + 20 + sizes.length - oldEnd, offset);
+  }
+  header.writeUInt32BE(fixed ? 4 : 0, header.indexOf("stsz") + 8);
+  header.writeUInt32BE(count, header.indexOf("stsz") + 12);
+  header.writeUInt32BE(count, header.indexOf("stsc") + 16);
+  header.writeUInt32BE(count - 1, header.indexOf("stts") + 12);
+  header.writeUInt32BE(header.length, header.indexOf("stco") + 12);
+  header.writeUInt32BE(8 + count * 4, header.indexOf("mdat") - 4);
+  return Buffer.concat([header, Buffer.alloc(count * 4, data.subarray(-4))]);
+}
+
+test("long M4A files keep the video sample budget and the original bytes intact", async () => {
+  for (const fixed of [false, true]) {
+    const bytes = await longAudioFixture(fixed);
+    const file = new Blob([bytes]);
+    await inspectMp4Audio(file);
+    assert.deepEqual(Buffer.from(await file.arrayBuffer()), bytes);
+    await assert.rejects(inspectSource(file), /too many samples/);
+  }
+});
+
+test("long audio rejects missing sizes, out-of-range chunks and impossible counts", async () => {
+  const bytes = await longAudioFixture();
+  const sizeCount = bytes.indexOf("stsz") + 12;
+  const offset = bytes.indexOf("stco") + 12;
+  const bad = (at, value) => {
+    const copy = Buffer.from(bytes);
+    copy.writeUInt32BE(value, at);
+    return inspectMp4Audio(new Blob([copy]));
+  };
+  await assert.rejects(bad(sizeCount + 4, 0), /Empty MP4 audio sample/);
+  await assert.rejects(bad(sizeCount, 100000000), /Truncated MP4 sample sizes/);
+  await assert.rejects(bad(offset, bytes.readUInt32BE(offset) + 1), /Invalid MP4 audio chunk/);
+  const fixed = await longAudioFixture(true);
+  fixed.writeUInt32BE(100000000, sizeCount);
+  await assert.rejects(inspectMp4Audio(new Blob([fixed])), /Incomplete MP4 audio chunk map/);
 });
