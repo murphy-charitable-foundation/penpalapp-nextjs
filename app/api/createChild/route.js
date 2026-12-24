@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { auth, db } from "../../firebaseAdmin";
+import { auth, db, FieldValue } from "../../firebaseAdmin";
 import { logError } from "../../utils/serverAnalytics.mjs";
 import { requireAdmin } from "../../utils/requireAdmin";
 
@@ -29,18 +29,24 @@ export async function POST(request) {
     const uid = userRecord.uid;
 
     // Allowlist permitted fields to prevent arbitrary data injection
-    const allowedFields = ["first_name", "last_name", "user_type", "country", "village", "bio", "education_level", "is_orphan", "guardian", "dream_job", "hobbies", "favorite_color", "favorite_animal", "pronouns", "birthday", "connected_penpals", "connected_penpals_count"];
+    const allowedFields = [
+      "first_name", "last_name", "country", "village", "bio", "education_level",
+      "is_orphan", "guardian", "dream_job", "hobbies", "favorite_color",
+      "favorite_animal", "pronouns", "birthday",
+    ];
     const sanitizedData = Object.fromEntries(
       Object.entries(userData).filter(([key]) => allowedFields.includes(key))
     );
 
-    // Ensure user_type is always "child"
-    sanitizedData.user_type = "child";
-
-    // Save Firestore user document; roll back auth user on failure
+    // Admin SDK writes bypass Firestore rules. Only the connection flow adds peers.
     try {
-      sanitizedData.created_at = new Date();
-      await db.collection("users").doc(uid).set(sanitizedData);
+      await db.collection("users").doc(uid).create({
+        ...sanitizedData,
+        user_type: "child",
+        connected_penpals: [],
+        connected_penpals_count: 0,
+        created_at: FieldValue.serverTimestamp(),
+      });
     } catch (firestoreError) {
       await auth.deleteUser(uid).catch(() => {}); // best-effort cleanup
       throw firestoreError;

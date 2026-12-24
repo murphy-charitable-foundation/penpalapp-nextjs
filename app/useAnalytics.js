@@ -32,6 +32,7 @@ import {
 import { useReportWebVitals } from "next/web-vitals";
 import { ref, uploadString } from "@firebase/storage";
 import { storage } from "./firebaseConfig";
+import { SafeStorage } from "./utils/safeStorage";
 
 const DEAD_CLICK_RULESET_ID = "deadclick-v2.0";
 const RAPID_REPEAT_THRESHOLD_MS = 300;
@@ -708,62 +709,6 @@ const usePageAnalytics = (pagePath) => {
   }, [pagePath]);
 };
 
-// Safe storage helpers for restricted browser environments
-class SafeStorage {
-  static #inMemoryStorage = new Map();
-  static #isStorageAvailable = null;
-
-  static #checkStorageAvailable() {
-    if (SafeStorage.#isStorageAvailable !== null) {
-      return SafeStorage.#isStorageAvailable;
-    }
-
-    try {
-      const testKey = "__storage_test__";
-      localStorage.setItem(testKey, "1");
-      localStorage.removeItem(testKey);
-      SafeStorage.#isStorageAvailable = true;
-    } catch (e) {
-      SafeStorage.#isStorageAvailable = false;
-    }
-    return SafeStorage.#isStorageAvailable;
-  }
-
-  static getItem(key) {
-    try {
-      if (SafeStorage.#checkStorageAvailable()) {
-        return localStorage.getItem(key);
-      }
-    } catch (e) {
-      // Silently fall back to in-memory storage
-    }
-    return SafeStorage.#inMemoryStorage.get(key) ?? null;
-  }
-
-  static setItem(key, value) {
-    try {
-      if (SafeStorage.#checkStorageAvailable()) {
-        localStorage.setItem(key, value);
-        return;
-      }
-    } catch (e) {
-      // Silently fall back to in-memory storage
-    }
-    SafeStorage.#inMemoryStorage.set(key, value);
-  }
-
-  static removeItem(key) {
-    try {
-      if (SafeStorage.#checkStorageAvailable()) {
-        localStorage.removeItem(key);
-      }
-    } catch (e) {
-      // Silently fall back to in-memory storage
-    }
-    SafeStorage.#inMemoryStorage.delete(key);
-  }
-}
-
 // Track the uncaught errors
 /*
 This app automatically tracks and reports global (unhandled) errors and 
@@ -823,34 +768,17 @@ class GlobalTracker {
 
   /**
    * Adds listeners for online and offline events to track internet connectivity.
-   * When the connection is lost, it stores the start time of the disconnection.
-   * When connectivity returns, it logs the duration of the completed outage.
-   * Uses SafeStorage to gracefully fall back to in-memory tracking if storage is unavailable.
+   * Persists an outage's start time when possible, with in-memory fallback.
+   * When the connection is restored, it logs the duration of the disconnection.
    */
   initializeConnectivityTracking() {
     const storageKey = "internetDisconnectionStartTime";
-    
-    try {
-      const storedStartTime = Number(SafeStorage.getItem(storageKey));
-      if (Number.isFinite(storedStartTime) && storedStartTime > 0) {
-        this.disconnectionStartTime = storedStartTime;
-      } else {
-        SafeStorage.removeItem(storageKey);
-      }
-    } catch (e) {
-      // If restoring state fails, continue with in-memory tracking only
+    const storedStartTime = Number(SafeStorage.getItem(storageKey));
+    if (Number.isFinite(storedStartTime) && storedStartTime > 0) {
+      this.disconnectionStartTime = storedStartTime;
+    } else {
+      SafeStorage.removeItem(storageKey);
     }
-
-    const recordDisconnection = () => {
-      if (this.disconnectionStartTime) return;
-
-      this.disconnectionStartTime = Date.now();
-      try {
-        SafeStorage.setItem(storageKey, String(this.disconnectionStartTime));
-      } catch (e) {
-        // Storage unavailable; continue with in-memory tracking
-      }
-    };
 
     const logCompletedDisconnection = () => {
       if (!this.disconnectionStartTime) return;
@@ -861,11 +789,13 @@ class GlobalTracker {
       );
       logInternetOffline(duration);
       this.disconnectionStartTime = null;
-      try {
-        SafeStorage.removeItem(storageKey);
-      } catch (e) {
-        // Storage unavailable; continue with in-memory tracking
-      }
+      SafeStorage.removeItem(storageKey);
+    };
+
+    const recordDisconnection = () => {
+      if (this.disconnectionStartTime) return;
+      this.disconnectionStartTime = Date.now();
+      SafeStorage.setItem(storageKey, this.disconnectionStartTime);
     };
 
     if (navigator.onLine) {

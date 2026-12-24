@@ -104,7 +104,7 @@ const generateDormantConversationEmailTemplate = ({
                 <p>${message}</p>
   
                 <div class="button-container">
-                  <a href="${baseUrl}/conversation/${conversationId}" class="button">See the message</a>
+                  <a href="${baseUrl}/conversation/${conversationId}" class="button">Open conversation</a>
                 </div>
   
                 <p>

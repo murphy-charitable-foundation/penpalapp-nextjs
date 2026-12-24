@@ -1,4 +1,4 @@
-name: Media tests
+name: App tests
 
 on:
   push:
@@ -19,4 +19,4 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run test:media
+      - run: npm test
