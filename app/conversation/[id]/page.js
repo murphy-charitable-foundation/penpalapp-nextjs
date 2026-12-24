@@ -28,8 +28,10 @@ import {
   formatFileSize,
   getCachedAttachmentQueue,
   getCompletedAttachmentFileNamesForSave,
+  getDroppedAttachmentFiles,
   getMessageAttachmentFileNames,
   getAvailableAttachmentFileName,
+  isFileDrag,
   resolveMessageAttachmentPreview,
   restoreAttachmentQueue,
   sanitizeFileName,
@@ -101,6 +103,7 @@ function Conversation({ id, user }) {
   const editingMessageIdRef = useRef(null);
   const editSessionUploadFileNamesRef = useRef(new Set());
   const editSessionUploadPromisesRef = useRef(new Set());
+  const dragDepthRef = useRef(0);
 
   const [userRef, setUserRef] = useState(null);
   const [userLocation, setUserLocation] = useState("");
@@ -144,6 +147,7 @@ function Conversation({ id, user }) {
 
   const [pendingAttachments, setPendingAttachments] = useState([]);
   const [attachmentErrors, setAttachmentErrors] = useState([]);
+  const [isDraggingAttachments, setIsDraggingAttachments] = useState(false);
   const [composerBusy, setComposerBusy] = useState(false);
   const [attachmentSelection] = useState(() =>
     createAttachmentSelection(validateAttachmentFiles, setComposerBusy),
@@ -189,6 +193,23 @@ function Conversation({ id, user }) {
       for (const controller of controllers.values()) controller.abort();
     };
   }, [attachmentSelection]);
+
+  useEffect(() => {
+    const preventFileNavigation = (event) => {
+      if (!isFileDrag(event.dataTransfer)) return;
+      event.preventDefault();
+      if (event.type === "drop") {
+        dragDepthRef.current = 0;
+        setIsDraggingAttachments(false);
+      }
+    };
+    window.addEventListener("dragover", preventFileNavigation);
+    window.addEventListener("drop", preventFileNavigation);
+    return () => {
+      window.removeEventListener("dragover", preventFileNavigation);
+      window.removeEventListener("drop", preventFileNavigation);
+    };
+  }, []);
 
   useEffect(() => {
     const previewCache = draftAttachmentPreviewCacheRef.current;
@@ -494,19 +515,50 @@ function Conversation({ id, user }) {
     inputRef.current?.click();
   };
 
-  const selectAttachmentFiles = (files) => {
-    if (!files?.length) return;
+  const selectAttachmentFiles = (files, rejected = false) => {
+    if (!files?.length && !rejected) return;
     if (!user?.uid) return handleRequireLogin();
+    if (composerBusy || isSending) {
+      setAttachmentErrors(["Please wait for the current action to finish."]);
+      return;
+    }
     setAttachmentErrors([]);
     return attachmentSelection.select(files, {
       onAdd: handleAddAttachment,
-      onErrors: setAttachmentErrors,
+      onErrors: (errors) => setAttachmentErrors([
+        ...(rejected ? ["Folders and unreadable files cannot be attached."] : []),
+        ...errors,
+      ]),
     });
   };
 
   const handleAttachmentFiles = (event) => {
     selectAttachmentFiles(event.currentTarget.files);
     event.currentTarget.value = "";
+  };
+
+  const handleAttachmentDragEnter = (event) => {
+    if (!isFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDraggingAttachments(true);
+  };
+
+  const handleAttachmentDragLeave = (event) => {
+    if (!isFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setIsDraggingAttachments(false);
+  };
+
+  const handleAttachmentDrop = (event) => {
+    if (!isFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDraggingAttachments(false);
+    const { files, rejected } = getDroppedAttachmentFiles(event.dataTransfer);
+    if (files.length || rejected) selectAttachmentFiles(files, rejected);
+    else setAttachmentErrors(["No readable files were dropped."]);
   };
 
   const handleRequestDeleteAttachment = (attachment) => {
@@ -1865,7 +1917,17 @@ function Conversation({ id, user }) {
         </div>
 
         {/* ===== REPLY ===== */}
-        <div className="bg-white">
+        <div
+          className={`bg-white ${isDraggingAttachments ? "ring-2 ring-inset ring-cyan-500" : ""}`}
+          onDragEnter={handleAttachmentDragEnter}
+          onDragLeave={handleAttachmentDragLeave}
+          onDragOver={(event) => {
+            if (!isFileDrag(event.dataTransfer)) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+          }}
+          onDrop={handleAttachmentDrop}
+        >
           <div className="flex items-center justify-center px-4 py-2">
             <div className="flex items-center gap-2">
               <button
