@@ -28,6 +28,7 @@ export default function NavBar() {
   const pathname = usePathname();
   const { userType } = useUser();
   const { setIsNavigating } = useNavigation();
+  const isAdmin = userType === "admin";
 
   const containerRef = useRef(null);
 
