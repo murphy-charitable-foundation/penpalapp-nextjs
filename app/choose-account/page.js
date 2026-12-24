@@ -146,7 +146,7 @@ export default function ChooseAccountPage() {
           Enter your password to continue
         </p>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form method="post" onSubmit={handleSubmit} className="space-y-4">
           <Input
             type="password"
             value={passwordInput}

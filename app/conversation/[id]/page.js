@@ -28,8 +28,10 @@ import {
   formatFileSize,
   getCachedAttachmentQueue,
   getCompletedAttachmentFileNamesForSave,
+  getDroppedAttachmentFiles,
   getMessageAttachmentFileNames,
   getAvailableAttachmentFileName,
+  isFileDrag,
   resolveMessageAttachmentPreview,
   restoreAttachmentQueue,
   sanitizeFileName,
@@ -114,6 +116,7 @@ function Conversation({ id, user, userType }) {
   const editingMessageIdRef = useRef(null);
   const editSessionUploadFileNamesRef = useRef(new Set());
   const editSessionUploadPromisesRef = useRef(new Set());
+  const dragDepthRef = useRef(0);
 
   const [userRef, setUserRef] = useState(null);
   const [userLocation, setUserLocation] = useState("");
@@ -143,7 +146,7 @@ function Conversation({ id, user, userType }) {
   const [isLoading, setIsLoading] = useState(true);
   const [isSending, setIsSending] = useState(false);
   const [showCloseDialog, setShowCloseDialog] = useState(false);
-  const [selectedMessageId, setSelectedMessageId] = useState(null);
+  const [selectedMessageIds, setSelectedMessageIds] = useState([]);
   const [isEditing, setIsEditing] = useState(false);
 
   const [isSendButtonDisabled, setIsSendButtonDisabled] = useState(false);
@@ -157,6 +160,7 @@ function Conversation({ id, user, userType }) {
 
   const [pendingAttachments, setPendingAttachments] = useState([]);
   const [attachmentErrors, setAttachmentErrors] = useState([]);
+  const [isDraggingAttachments, setIsDraggingAttachments] = useState(false);
   const [composerBusy, setComposerBusy] = useState(false);
   const [attachmentSelection] = useState(() =>
     createAttachmentSelection(validateAttachmentFiles, setComposerBusy),
@@ -202,6 +206,23 @@ function Conversation({ id, user, userType }) {
       for (const controller of controllers.values()) controller.abort();
     };
   }, [attachmentSelection]);
+
+  useEffect(() => {
+    const preventFileNavigation = (event) => {
+      if (!isFileDrag(event.dataTransfer)) return;
+      event.preventDefault();
+      if (event.type === "drop") {
+        dragDepthRef.current = 0;
+        setIsDraggingAttachments(false);
+      }
+    };
+    window.addEventListener("dragover", preventFileNavigation);
+    window.addEventListener("drop", preventFileNavigation);
+    return () => {
+      window.removeEventListener("dragover", preventFileNavigation);
+      window.removeEventListener("drop", preventFileNavigation);
+    };
+  }, []);
 
   useEffect(() => {
     const previewCache = draftAttachmentPreviewCacheRef.current;
@@ -509,19 +530,50 @@ function Conversation({ id, user, userType }) {
     inputRef.current?.click();
   };
 
-  const selectAttachmentFiles = (files) => {
-    if (!files?.length) return;
+  const selectAttachmentFiles = (files, rejected = false) => {
+    if (!files?.length && !rejected) return;
     if (!user?.uid) return handleRequireLogin();
+    if (composerBusy || isSending) {
+      setAttachmentErrors(["Please wait for the current action to finish."]);
+      return;
+    }
     setAttachmentErrors([]);
     return attachmentSelection.select(files, {
       onAdd: handleAddAttachment,
-      onErrors: setAttachmentErrors,
+      onErrors: (errors) => setAttachmentErrors([
+        ...(rejected ? ["Folders and unreadable files cannot be attached."] : []),
+        ...errors,
+      ]),
     });
   };
 
   const handleAttachmentFiles = (event) => {
     selectAttachmentFiles(event.currentTarget.files);
     event.currentTarget.value = "";
+  };
+
+  const handleAttachmentDragEnter = (event) => {
+    if (!isFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDraggingAttachments(true);
+  };
+
+  const handleAttachmentDragLeave = (event) => {
+    if (!isFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setIsDraggingAttachments(false);
+  };
+
+  const handleAttachmentDrop = (event) => {
+    if (!isFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDraggingAttachments(false);
+    const { files, rejected } = getDroppedAttachmentFiles(event.dataTransfer);
+    if (files.length || rejected) selectAttachmentFiles(files, rejected);
+    else setAttachmentErrors(["No readable files were dropped."]);
   };
 
   const handleRequestDeleteAttachment = (attachment) => {
@@ -899,7 +951,7 @@ function Conversation({ id, user, userType }) {
       setEditingMessageOriginalContent("");
       setAttachmentErrors([]);
       setQueuedAttachmentDeletes([]);
-      setSelectedMessageId(null);
+      setSelectedMessageIds([]);
 
       setAllMessages((prev) => {
         return prev.map((msg) => {
@@ -1086,7 +1138,7 @@ function Conversation({ id, user, userType }) {
         setQueuedAttachmentDeletes([]);
         setIsEditing(false);
         setHasDraftContent(false);
-        setSelectedMessageId(null);
+        setSelectedMessageIds([]);
         clearPendingAttachments();
         router.push("/inbox");
       }
@@ -1123,7 +1175,7 @@ function Conversation({ id, user, userType }) {
       setQueuedAttachmentDeletes([]);
       setIsEditing(false);
       setHasDraftContent(false);
-      setSelectedMessageId(null);
+      setSelectedMessageIds([]);
     }
 
     clearPendingAttachments();
@@ -1188,7 +1240,7 @@ function Conversation({ id, user, userType }) {
     setHasDraftContent(
       Boolean(message.content?.trim()) || cachedAttachments.length > 0,
     );
-    setSelectedMessageId(null);
+    setSelectedMessageIds([]);
 
     setTimeout(() => {
       textAreaRef.current?.focus();
@@ -1314,7 +1366,7 @@ function Conversation({ id, user, userType }) {
       setEditingMessageOriginalContent("");
 
       setShowCloseDialog(false);
-      setSelectedMessageId(null);
+      setSelectedMessageIds([]);
       setIsEditing(false);
 
       setIsSending(false);
@@ -1552,7 +1604,11 @@ function Conversation({ id, user, userType }) {
   }
 
   const selectMessage = (messageId) => {
-    setSelectedMessageId(messageId === selectedMessageId ? null : messageId);
+    setSelectedMessageIds((selectedIds) =>
+      selectedIds.includes(messageId)
+        ? selectedIds.filter((selectedId) => selectedId !== messageId)
+        : [...selectedIds, messageId],
+    );
   };
 
   const truncateMessage = (message) => {
@@ -1699,7 +1755,7 @@ function Conversation({ id, user, userType }) {
 
                 setEditingMessageId(null);
                 setEditingMessageOriginalContent("");
-                setSelectedMessageId(null);
+                setSelectedMessageIds([]);
               })}
               className="text-amber-600 hover:text-amber-800 text-sm underline shrink-0 whitespace-nowrap disabled:opacity-50"
             >
@@ -1713,7 +1769,7 @@ function Conversation({ id, user, userType }) {
         <div className="flex-1 overflow-y-auto bg-gray-100">
           {allMessages.map((message, index) => {
             const messageId = message.id;
-            const isSelected = selectedMessageId === messageId;
+            const isSelected = selectedMessageIds.includes(messageId);
             const isSenderUser = message.sent_by?.id === user?.uid;
             const sender = recipients.find(
               (recipient) => recipient.id === message.sent_by?.id,
@@ -1893,7 +1949,17 @@ function Conversation({ id, user, userType }) {
 
         {/* ===== REPLY ===== */}
         {canUserSendMessages && (
-        <div className="bg-white">
+        <div
+          className={`bg-white ${isDraggingAttachments ? "ring-2 ring-inset ring-cyan-500" : ""}`}
+          onDragEnter={handleAttachmentDragEnter}
+          onDragLeave={handleAttachmentDragLeave}
+          onDragOver={(event) => {
+            if (!isFileDrag(event.dataTransfer)) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+          }}
+          onDrop={handleAttachmentDrop}
+        >
           <div className="flex items-center justify-center px-4 py-2">
             <div className="flex items-center gap-2">
               <button

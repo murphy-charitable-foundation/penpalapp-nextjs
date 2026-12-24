@@ -85,7 +85,7 @@ return (
         {/* ===== CONTENT (ONLY SCROLLER) ===== */}
         <div className="flex-1 min-h-0 overflow-y-auto px-6 py-6">
 
-          <form className="space-y-8 mt-6" onSubmit={handleSubmit}>
+          <form method="post" className="space-y-8 mt-6" onSubmit={handleSubmit}>
             <div>
               <Input
                 id="password"

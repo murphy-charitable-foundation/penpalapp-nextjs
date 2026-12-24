@@ -171,7 +171,7 @@ export default function Login() {
       <PageContainer maxWidth="md" padding="p-8" className="!overflow-y-auto">
         <PageHeader title="Login" backHref="/" />
 
-        <form className="mt-8 space-y-6" onSubmit={handleSubmit} suppressHydrationWarning>
+        <form method="post" className="mt-8 space-y-6" onSubmit={handleSubmit} suppressHydrationWarning>
           <Input
             suppressHydrationWarning
             type="email"
@@ -227,7 +227,7 @@ export default function Login() {
               btnType="submit"
               btnText="Log in"
               color="green"
-              disabled={loading}
+              disabled={!hydrated || loading}
             />
           </div>
         </form>
