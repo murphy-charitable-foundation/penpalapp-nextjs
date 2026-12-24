@@ -437,7 +437,7 @@ export default function Admin() {
                       ) : (
                         <ConversationList
                           conversations={documents}
-                          isAdmin
+                          isAdmin={true}
                           onSelectConversation={(conversation) => {
                             setSelectedMessage(conversation);
                             setActiveView("review");
