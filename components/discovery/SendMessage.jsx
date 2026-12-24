@@ -12,6 +12,7 @@ import { logError, logButtonEvent } from "../../app/utils/analytics";
 export default function SendMessage({ kid }) {
   const router = useRouter();
   const [userRef, setUserRef] = useState(null);
+  const [canInitiateConversation, setCanInitiateConversation] = useState(false);
 
   useEffect(() => {
     //This gets the penpal data
@@ -25,6 +26,9 @@ export default function SendMessage({ kid }) {
 
           if (docSnap.exists()) {
             setUserRef(docRef);
+            setCanInitiateConversation(
+              docSnap.data().user_type !== "admin"
+            );
           }
         } else {
           logError(new Error("No user logged in"), {
@@ -43,11 +47,15 @@ export default function SendMessage({ kid }) {
   }, [router]);
 
   const handleClick = async () => {
+    if (!userRef || !canInitiateConversation) return;
+
     logButtonEvent("send message button clicked", "/discovery");
     createConnection(userRef, kid.ref).then((conversationsRef) => {
       router.push("/conversation/" + conversationsRef.id);
     });
   };
+
+  if (!userRef || !canInitiateConversation) return null;
 
   return (
     <div>

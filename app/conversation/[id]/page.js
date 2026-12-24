@@ -77,12 +77,25 @@ const isAttachmentProcessing = ({ status }) => status !== "done" && status !== "
 
 export default function Page(props) {
   const { id } = use(props.params);
-  const { user } = useUser();
+  const { user, userType } = useUser();
   usePageAnalytics("/conversation/[id]");
-  return <Conversation key={JSON.stringify([id, user?.uid])} id={id} user={user} />;
+  return (
+    <Conversation
+      key={JSON.stringify([id, user?.uid])}
+      id={id}
+      user={user}
+      userType={userType}
+    />
+  );
 }
 
-function Conversation({ id, user }) {
+function Conversation({ id, user, userType }) {
+  const canUserSendMessages =
+    !!user?.uid &&
+    !!userType &&
+    userType !== "admin" &&
+    userType !== "Unknown Type";
+
   const router = useRouter();
   const messagesEndRef = useRef(null);
   const textAreaRef = useRef(null);
@@ -472,6 +485,8 @@ function Conversation({ id, user }) {
   };
 
   const handleAddAttachment = ({ file, mediaKind, preserveOriginalAudio }) => {
+    if (!canUserSendMessages) return;
+
     const fileName = sanitizeFileName(file.name);
     if (activeAttachmentFileNamesRef.current.has(fileName)) {
       alert(`Please wait for the previous upload of "${fileName}" to finish.`);
@@ -651,7 +666,7 @@ function Conversation({ id, user }) {
       draftAttachments,
       targetDraftId = null,
     ) => {
-      if (!user?.uid || !messagesRef || isSending) {
+      if (!canUserSendMessages || !user?.uid || !messagesRef || isSending) {
         return null;
       }
 
@@ -765,6 +780,7 @@ function Conversation({ id, user }) {
     },
     [
       user,
+      canUserSendMessages,
       messagesRef,
       isSending,
       userRef,
@@ -800,6 +816,8 @@ function Conversation({ id, user }) {
   );
 
   const handleMessageChange = async (e) => {
+    if (!canUserSendMessages) return;
+
     const newContent = e.target.value;
 
     setMessageContent(newContent);
@@ -852,6 +870,8 @@ function Conversation({ id, user }) {
   };
 
   const handleUpdateMessage = async () => {
+    if (!canUserSendMessages) return;
+
     const nextContent = getMessageContentForSave(messageContent);
     const hasAttachments =
       attachmentFileNamesToSave(pendingAttachments)?.length > 0;
@@ -970,6 +990,8 @@ function Conversation({ id, user }) {
   };
 
   const handleSendMessage = async () => {
+    if (!canUserSendMessages) return;
+
     if (pendingAttachmentsRef.current.some((item) => item.status !== "done")) return;
     if (editingMessageId) {
       return handleUpdateMessage();
@@ -1172,6 +1194,8 @@ function Conversation({ id, user }) {
 
   // FIXED: Save draft before switching to edit mode
   const handleEditMessage = async (message) => {
+    if (!canUserSendMessages) return;
+
     if (
       editingMessageIdRef.current ||
       pendingAttachmentsRef.current.some((attachment) => attachment.status !== "done") ||
@@ -1241,6 +1265,8 @@ function Conversation({ id, user }) {
   };
 
   const handleReplyClick = async () => {
+    if (!canUserSendMessages) return;
+
     logButtonEvent("Reply composer clicked", "/conversation/[id]");
     if (editingMessageIdRef.current) return;
     setIsEditing(true);
@@ -1612,6 +1638,7 @@ function Conversation({ id, user }) {
   const waitingForDraftUploads = !editingMessageId && pendingAttachments.some(isAttachmentProcessing);
   const canSendMessage = () => {
     return (
+      canUserSendMessages &&
       (messageContent.trim().length > 0 || pendingAttachments.length > 0) &&
       !isSending &&
       !draftActionDisabled &&
@@ -1877,7 +1904,7 @@ function Conversation({ id, user }) {
                               )}
 
                               {/* PENDING REVIEW → GRAY DASHED CHECK */}
-                              {message.status === "pending_review" && (
+                              {canUserSendMessages && message.status === "pending_review" && (
                                 <div className="flex items-center justify-end w-full">
                                   {/* Wrapper so the check can stick to the button */}
                                   <div className="relative inline-flex">
@@ -1921,6 +1948,7 @@ function Conversation({ id, user }) {
         </div>
 
         {/* ===== REPLY ===== */}
+        {canUserSendMessages && (
         <div
           className={`bg-white ${isDraggingAttachments ? "ring-2 ring-inset ring-cyan-500" : ""}`}
           onDragEnter={handleAttachmentDragEnter}
@@ -2108,6 +2136,7 @@ function Conversation({ id, user }) {
             </div>
           )}
         </div>
+        )}
 
         {/* ===== POPUPS ===== */}
         {showCloseDialog && (
