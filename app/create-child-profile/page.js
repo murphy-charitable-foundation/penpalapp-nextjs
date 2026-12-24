@@ -360,7 +360,7 @@ const handleSubmit = async (e) => {
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-6">
+            <form method="post" onSubmit={handleSubmit} className="space-y-6">
               {/* Basic Info */}
               <div className="rounded-2xl bg-white p-4">
                 <h3 className="text-sm font-semibold text-secondary mb-4">
