@@ -7,7 +7,7 @@ import {
   doc,
   getDocs,
   query,
-  setDoc,
+  runTransaction,
   where,
 } from "firebase/firestore";
 import { auth, db } from "../firebaseConfig";
@@ -23,7 +23,8 @@ import Dialog from "../../components/general/Dialog";
 import { onAuthStateChanged } from "firebase/auth";
 import InfoDisplay from "../../components/general/profile/InfoDisplay";
 import { PageHeader } from "../../components/general/PageHeader";
-import { logButtonEvent, logError } from "../utils/analytics";
+import { saveBuddyProfile } from "../utils/confirmedSignup";
+import { logButtonEvent, logError, logSignupEvent } from "../utils/analytics";
 import { usePageAnalytics } from "../useAnalytics";
 import { useUser } from "../../contexts/UserContext";
 
@@ -136,16 +137,20 @@ export default function CreateAccount() {
         doc(db, "users", userDoc.id),
       );
 
-      // Create a document in Firestore in "users" collection with UID as the document key
-      await setDoc(doc(db, "users", uid), {
-        created_at: new Date(),
-        first_name: firstName,
-        last_name: lastName,
-        birthday,
-        connected_penpals: connectedPenpals,
-        connected_penpals_count: connectedPenpals.length,
-        user_type: "international_buddy",
-      });
+      await saveBuddyProfile(
+        (save) => runTransaction(db, save),
+        doc(db, "users", uid),
+        {
+          created_at: new Date(),
+          first_name: firstName,
+          last_name: lastName,
+          birthday,
+          connected_penpals: connectedPenpals,
+          connected_penpals_count: connectedPenpals.length,
+          user_type: "international_buddy",
+        },
+        logSignupEvent,
+      );
 
       localStorage.setItem("userFirstName", firstName);
       logButtonEvent("Create Account Button Clicked!", "/create-acc");

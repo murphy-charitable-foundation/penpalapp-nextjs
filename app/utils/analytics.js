@@ -8,6 +8,11 @@ import { buildErrorEvent, normalizeError } from "./errorEvent.mjs";
 // Initialize Firebase Analytics
 const analytics = typeof window !== "undefined" ? getAnalytics(app) : null; // Only run on the client side
 
+// Reuse the existing Firebase client and its collection settings.
+export function logSignupEvent(name, params) {
+  if (analytics) logEvent(analytics, name, params);
+}
+
 const setAnalyticsUserType = (userType) => {
   if (analytics) {
     setUserProperties(analytics, {
