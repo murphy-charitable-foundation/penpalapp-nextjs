@@ -8,6 +8,7 @@ import {
   getDocs,
   query,
   runTransaction,
+  Timestamp,
   where,
 } from "firebase/firestore";
 import { auth, db } from "../firebaseConfig";
@@ -47,6 +48,7 @@ export default function CreateAccount() {
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false); // Track if there are unsaved changes
   const [showLeaveDialog, setShowLeaveDialog] = useState(false);
   const pendingNavRef = useRef(null);
+  const submittingRef = useRef(false);
 
   const { user, userDocRef } = useUser();
 
@@ -76,6 +78,9 @@ export default function CreateAccount() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    let saved = false;
     // Custom validation
     const newErrors = {};
     if (!firstName.trim() && !lastName.trim()) {
@@ -137,11 +142,19 @@ export default function CreateAccount() {
         doc(db, "users", userDoc.id),
       );
 
+      // The random microseconds tell this submission's write apart from another
+      // made in the same millisecond (see saveBuddyProfile).
+      const now = Date.now();
+      const createdAt = new Timestamp(
+        Math.floor(now / 1000),
+        (now % 1000) * 1e6 + Math.floor(Math.random() * 1000) * 1000,
+      );
+
       await saveBuddyProfile(
         (save) => runTransaction(db, save),
         doc(db, "users", uid),
         {
-          created_at: new Date(),
+          created_at: createdAt,
           first_name: firstName,
           last_name: lastName,
           birthday,
@@ -151,6 +164,7 @@ export default function CreateAccount() {
         },
         logSignupEvent,
       );
+      saved = true;
 
       localStorage.setItem("userFirstName", firstName);
       logButtonEvent("Create Account Button Clicked!", "/create-acc");
@@ -165,6 +179,9 @@ export default function CreateAccount() {
       setIsDialogOpen(true);
       setDialogTitle("Oops!");
       setDialogMessage("Error: " + error.message);
+    } finally {
+      // Stay locked after a save so a late click cannot submit while navigating.
+      submittingRef.current = saved;
     }
   };
 

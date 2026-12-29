@@ -29,6 +29,7 @@ import {
   logInternetOffline,
   logLoadingTime,
 } from "./utils/analytics";
+import { hasAnalyticsConsent } from "./utils/analyticsConsent";
 import { useReportWebVitals } from "next/web-vitals";
 import { ref, uploadString } from "@firebase/storage";
 import { storage } from "./firebaseConfig";
@@ -276,7 +277,11 @@ function computeDeadnessScore({
 }
 
 async function uploadScreenshot(base64Image, fileName) {
-  if (typeof base64Image !== "string" || !base64Image.startsWith("data:")) {
+  if (
+    !hasAnalyticsConsent() ||
+    typeof base64Image !== "string" ||
+    !base64Image.startsWith("data:")
+  ) {
     return;
   }
   //console.log("Uploading screenshot to Firebase Storage:", fileName);
@@ -613,6 +618,10 @@ const usePageAnalytics = (pagePath) => {
           : NON_ACTIONABLE_DEAD_CLICK_SCORE_THRESHOLD;
 
         if (deadnessScore < scoreThreshold) {
+          return;
+        }
+
+        if (!hasAnalyticsConsent()) {
           return;
         }
 

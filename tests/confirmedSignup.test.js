@@ -2,13 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { saveBuddyProfile } from "../app/utils/confirmedSignup.js";
 
-const buddy = { user_type: "international_buddy", first_name: "test", birthday: "private" };
+const buddy = {
+  user_type: "international_buddy",
+  first_name: "test",
+  birthday: "private",
+  created_at: new Date(),
+};
 
 function setup() {
   const saved = new Map();
   const calls = [];
   const tx = {
-    get: async ref => ({ exists: () => saved.has(ref) }),
+    get: async ref => ({ exists: () => saved.has(ref), data: () => saved.get(ref) }),
     set: (ref, value) => saved.set(ref, value),
   };
   const report = (...args) => calls.push(args);
@@ -55,7 +60,7 @@ test("concurrent creation won elsewhere does not report locally", async () => {
   const { saved, tx, report, calls } = setup();
   const run = async fn => {
     await fn({ ...tx, set() {} });
-    saved.set("test", buddy);
+    saved.set("test", { ...buddy, created_at: { isEqual: () => false } });
     return fn(tx);
   };
   assert.equal(await saveBuddyProfile(run, "test", buddy, report), false);

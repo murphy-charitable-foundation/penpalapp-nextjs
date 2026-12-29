@@ -11,6 +11,7 @@ import { CachedUserLoginsProvider } from './contexts/CachedUserLoginContext'
 import { DormantConversationProvider } from '../contexts/DormantConversationContext'
 import OfflineServiceWorkerHandler from '../components/OfflineServiceWorkerHandler'
 import { InactivityProvider } from "./contexts/InactivityContext"
+import { AnalyticsConsentBanner } from '../components/AnalyticsConsent'
 
 const inter = Inter({ subsets: ["latin"] });
 
@@ -48,6 +49,7 @@ export default function RootLayout({ children }) {
             </InactivityProvider>
           </UserProvider>
         </CachedUserLoginsProvider>
+        <AnalyticsConsentBanner />
       </body>
     </html>
   );

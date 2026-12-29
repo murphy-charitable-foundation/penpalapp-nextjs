@@ -1,32 +1,71 @@
 /**
  * Usage is commented in useAnalytics.js and donate/page.js
  */
-import { getAnalytics, logEvent, setUserProperties } from "firebase/analytics";
+import {
+  getAnalytics,
+  logEvent,
+  setAnalyticsCollectionEnabled,
+  setUserProperties,
+} from "firebase/analytics";
 import { app } from "../firebaseConfig.js";
+import { hasAnalyticsConsent, subscribeAnalyticsConsent } from "./analyticsConsent";
 import { buildErrorEvent, normalizeError } from "./errorEvent.mjs";
 
-// Initialize Firebase Analytics
-const analytics = typeof window !== "undefined" ? getAnalytics(app) : null; // Only run on the client side
+let client = null;
+let currentUserType = null;
 
-// Reuse the existing Firebase client and its collection settings.
+// Firebase Analytics collects on its own once initialized, so do not create it
+// until the user has accepted. Only run on the client side.
+const getClient = () => {
+  if (typeof window === "undefined" || !hasAnalyticsConsent()) return null;
+  if (!client) {
+    try {
+      client = getAnalytics(app);
+      if (currentUserType) {
+        setUserProperties(client, { user_type: currentUserType });
+      }
+    } catch (error) {
+      console.warn("Firebase Analytics is unavailable", error);
+    }
+  }
+  return client;
+};
+
+const track = (name, params) => {
+  const analytics = getClient();
+  if (!analytics) return;
+  try {
+    logEvent(analytics, name, params);
+  } catch (error) {
+    // Analytics must never break the feature being measured.
+    console.warn("Firebase Analytics event was not sent", error);
+  }
+};
+
+if (typeof window !== "undefined") {
+  subscribeAnalyticsConsent(() => {
+    if (client) setAnalyticsCollectionEnabled(client, hasAnalyticsConsent());
+    else getClient();
+  });
+  getClient();
+}
+
 export function logSignupEvent(name, params) {
-  if (analytics) logEvent(analytics, name, params);
+  track(name, params);
 }
 
 const setAnalyticsUserType = (userType) => {
+  currentUserType = userType || "unknown";
+  const analytics = getClient();
   if (analytics) {
-    setUserProperties(analytics, {
-      user_type: userType || "unknown",
-    });
+    setUserProperties(analytics, { user_type: currentUserType });
   }
 };
 
 const logDormantMessageSent = (reason, userUid) => {
-  if (analytics) {
-    logEvent(analytics, "dormant_message_sent", {
-      dormant_conversation_reason: reason || "unknown",
-    });
-  }
+  track("dormant_message_sent", {
+    dormant_conversation_reason: reason || "unknown",
+  });
 };
 
 // Function to track page views
@@ -38,13 +77,11 @@ const logDormantMessageSent = (reason, userUid) => {
  * @returns {void}
  */
 const logPageView = (pagePath, viewTime) => {
-  if (analytics) {
-    logEvent(analytics, "page_view", {
-      page_path: pagePath,
-      page_title: pagePath,
-      page_screen_time: viewTime, // seconds
-    });
-  }
+  track("page_view", {
+    page_path: pagePath,
+    page_title: pagePath,
+    page_screen_time: viewTime, // seconds
+  });
 };
 
 /**
@@ -55,22 +92,18 @@ const logPageView = (pagePath, viewTime) => {
  * @returns {void}
  */
 const logButtonEvent = (buttonName, pagePath) => {
-  if (analytics) {
-    logEvent(analytics, "button_click", {
-      button_name: buttonName,
-      page_path: pagePath,
-    });
-  }
+  track("button_click", {
+    button_name: buttonName,
+    page_path: pagePath,
+  });
 };
 
 // status is either "success" or "failure"
 const logInEvent = (status, userType) => {
-  if (analytics) {
-    logEvent(analytics, "login", {
-      status: status,
-      user_type: userType,
-    });
-  }
+  track("login", {
+    status: status,
+    user_type: userType,
+  });
 };
 
 /**
@@ -94,9 +127,7 @@ const logError = (error, errorInfo = {}) => {
     console.error(normalizeError(error).error, errorInfo);
   }
 
-  if (analytics) {
-    logEvent(analytics, "uncaught_error", event);
-  }
+  track("uncaught_error", event);
 };
 
 /**
@@ -120,25 +151,20 @@ const logDeadClick = (
   ariaLabel,
   meta = {}
 ) => {
-  if (analytics) {
-    //console.log("Logging dead click event");
-    logEvent(analytics, "dead_click", {
-      page_path: pagePath,
-      dead_clicked_element: elementClicked || "unknown",
-      dead_click_screenshot_url: screenshotUrl || null,
-      dead_click_element_id: elementId || "unknown",
-      dead_click_aria_label: ariaLabel || "unknown",
-      ...meta,
-    });
-  }
+  track("dead_click", {
+    page_path: pagePath,
+    dead_clicked_element: elementClicked || "unknown",
+    dead_click_screenshot_url: screenshotUrl || null,
+    dead_click_element_id: elementId || "unknown",
+    dead_click_aria_label: ariaLabel || "unknown",
+    ...meta,
+  });
 };
 
 const logInternetOffline = (duration) => {
-  if (analytics) {
-    logEvent(analytics, "internet_offline", {
-      offline_duration_seconds: duration,
-    });
-  }
+  track("internet_offline", {
+    offline_duration_seconds: duration,
+  });
 };
 
 /**
@@ -149,12 +175,10 @@ const logInternetOffline = (duration) => {
  * @returns {void}
  */
 const logLoadingTime = (pagePath, loadingTime) => {
-  if (analytics) {
-    logEvent(analytics, "page_loading_time", {
-      page_path: pagePath,
-      page_loading_time: loadingTime,
-    });
-  }
+  track("page_loading_time", {
+    page_path: pagePath,
+    page_loading_time: loadingTime,
+  });
 };
 
 export {
