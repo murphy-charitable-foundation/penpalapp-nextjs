@@ -25,7 +25,9 @@ function setup() {
 test("only a confirmed new profile emits sign_up, with no account data", async () => {
   const { saved, calls, submit } = setup();
   assert.equal(await submit("first"), true);
-  assert.deepEqual(saved.get("first"), buddy);
+  const { signup_attempt_id, ...profile } = saved.get("first");
+  assert.deepEqual(profile, buddy);
+  assert.match(signup_attempt_id, /^[0-9a-f]{32}$/);
   assert.deepEqual(calls, [["sign_up", { method: "pen_pal" }]]);
   assert.equal(await submit("first", { ...buddy, first_name: "changed" }), false);
   assert.equal(saved.get("first").first_name, "test");
@@ -60,7 +62,7 @@ test("concurrent creation won elsewhere does not report locally", async () => {
   const { saved, tx, report, calls } = setup();
   const run = async fn => {
     await fn({ ...tx, set() {} });
-    saved.set("test", { ...buddy, created_at: { isEqual: () => false } });
+    saved.set("test", buddy);
     return fn(tx);
   };
   assert.equal(await saveBuddyProfile(run, "test", buddy, report), false);

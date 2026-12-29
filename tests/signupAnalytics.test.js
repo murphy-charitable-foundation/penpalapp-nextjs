@@ -83,14 +83,6 @@ function openTab({ consent = "granted", server = new Map(), sdk = {}, storage } 
   const jsx = (type, props) => ({ type, props });
 
   const firestore = {
-    Timestamp: class {
-      constructor(seconds, nanoseconds) {
-        Object.assign(this, { seconds, nanoseconds });
-      }
-      isEqual(other) {
-        return this.seconds === other.seconds && this.nanoseconds === other.nanoseconds;
-      }
-    },
     doc: (_, collection, id) => `${collection}/${id}`,
     collection: () => null,
     query: () => null,
@@ -278,9 +270,9 @@ test("a double submit in one tab is processed once", async () => {
 });
 
 test("two tabs submitting together produce one sign_up between them", async (t) => {
-  t.mock.method(Date, "now", () => 1_000); // same millisecond in both tabs
-  let random = 0;
-  t.mock.method(Math, "random", () => (random += 0.1));
+  // Identical clocks and Math.random must not let both tabs claim the write.
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  t.mock.method(Math, "random", () => 0.5);
   const server = new Map();
   const tabs = [openTab({ server }), openTab({ server })];
   await Promise.all(tabs.map((tab) => tab.register().submit()));
