@@ -7,7 +7,7 @@ import {
   doc,
   getDocs,
   query,
-  setDoc,
+  runTransaction,
   where,
 } from "firebase/firestore";
 import { auth, db } from "../firebaseConfig";
@@ -23,7 +23,8 @@ import Dialog from "../../components/general/Dialog";
 import { onAuthStateChanged } from "firebase/auth";
 import InfoDisplay from "../../components/general/profile/InfoDisplay";
 import { PageHeader } from "../../components/general/PageHeader";
-import { logButtonEvent, logError } from "../utils/analytics";
+import { saveBuddyProfile } from "../utils/confirmedSignup";
+import { logButtonEvent, logError, logSignupEvent } from "../utils/analytics";
 import { usePageAnalytics } from "../useAnalytics";
 import { useUser } from "../../contexts/UserContext";
 
@@ -46,6 +47,7 @@ export default function CreateAccount() {
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false); // Track if there are unsaved changes
   const [showLeaveDialog, setShowLeaveDialog] = useState(false);
   const pendingNavRef = useRef(null);
+  const submittingRef = useRef(false);
 
   const { user, userDocRef } = useUser();
 
@@ -75,6 +77,9 @@ export default function CreateAccount() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    let saved = false;
     // Custom validation
     const newErrors = {};
     if (!firstName.trim() && !lastName.trim()) {
@@ -136,16 +141,21 @@ export default function CreateAccount() {
         doc(db, "users", userDoc.id),
       );
 
-      // Create a document in Firestore in "users" collection with UID as the document key
-      await setDoc(doc(db, "users", uid), {
-        created_at: new Date(),
-        first_name: firstName,
-        last_name: lastName,
-        birthday,
-        connected_penpals: connectedPenpals,
-        connected_penpals_count: connectedPenpals.length,
-        user_type: "international_buddy",
-      });
+      await saveBuddyProfile(
+        (save) => runTransaction(db, save),
+        doc(db, "users", uid),
+        {
+          created_at: new Date(),
+          first_name: firstName,
+          last_name: lastName,
+          birthday,
+          connected_penpals: connectedPenpals,
+          connected_penpals_count: connectedPenpals.length,
+          user_type: "international_buddy",
+        },
+        logSignupEvent,
+      );
+      saved = true;
 
       localStorage.setItem("userFirstName", firstName);
       logButtonEvent("Create Account Button Clicked!", "/create-acc");
@@ -160,6 +170,9 @@ export default function CreateAccount() {
       setIsDialogOpen(true);
       setDialogTitle("Oops!");
       setDialogMessage("Error: " + error.message);
+    } finally {
+      // Stay locked after a save so a late click cannot submit while navigating.
+      submittingRef.current = saved;
     }
   };
 
