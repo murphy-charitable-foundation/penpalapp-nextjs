@@ -104,11 +104,19 @@ async function setup(t, options = {}) {
   t.after(() => delete globalThis[Symbol.for(key)]);
   if (!configuredTests.has(t)) {
     configuredTests.add(t);
-    const originalSender = process.env.PENPAL_EMAIL;
+    const original = {
+      PENPAL_EMAIL: process.env.PENPAL_EMAIL,
+      NEXT_PUBLIC_BASE_URL: process.env.NEXT_PUBLIC_BASE_URL,
+      CPANEL_SMTP_HOST: process.env.CPANEL_SMTP_HOST,
+    };
     process.env.PENPAL_EMAIL = "administrator@example.test";
+    process.env.CPANEL_SMTP_HOST = "smtp.example.test";
+    delete process.env.NEXT_PUBLIC_BASE_URL;
     t.after(() => {
-      if (originalSender === undefined) delete process.env.PENPAL_EMAIL;
-      else process.env.PENPAL_EMAIL = originalSender;
+      for (const [key, value] of Object.entries(original)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     });
   }
   const dependencies = dataModule(`
@@ -124,7 +132,8 @@ async function setup(t, options = {}) {
   const { sendEmail } = await import(dataModule(source));
   return {
     db, emails, errors,
-    send: (reason = "user", to = recipients) => sendEmail(conversationId, members, to, reason),
+    send: (reason = "user", to = recipients) =>
+      sendEmail(options.id ?? conversationId, options.members ?? members, to, reason),
     journals: () => [...db.documents.entries()]
       .filter(([path]) => path.startsWith("dormantReminderDeliveries/"))
       .map(([, value]) => value),
@@ -477,14 +486,64 @@ test("older uncertain journals use 14 days from completion", async (t) => {
   assert.equal((await fixture.send()).success, true);
 });
 
-test("member reminders describe inactivity even if every message was read", async (t) => {
+test("member reminders link to the public conversation and describe inactivity even if read", async (t) => {
   const fixture = await setup(t);
   await fixture.send();
   const [mail] = fixture.emails;
+  const url = `https://penpal.murphycharity.org/conversation/${conversationId}`;
   assert.match(mail.text, /at least two weeks since the last message/i);
-  assert.ok(mail.html.includes(mail.text));
-  assert.match(mail.html, />Open conversation<\/a>/);
-  assert.doesNotMatch(mail.text + mail.html, /unread/i);
+  assert.match(mail.text, /sign in.*inbox/);
+  assert.ok(mail.html.includes(mail.text.split("\n")[0]));
+  assert.ok(mail.text.endsWith(url));
+  assert.ok(mail.html.includes(`href="${url}" class="button">Open conversation</a>`));
+  assert.ok(mail.html.includes('src="https://penpal.murphycharity.org/murphylogo.png"'));
+  assert.doesNotMatch(mail.text + mail.html, /unread|localhost|127\.0\.0\.1/i);
+});
+
+test("a configured origin, conversation ID and display names cannot corrupt the reminder link", async (t) => {
+  const id = "chat #2?mode=old&open";
+  const fixture = await setup(t, {
+    id, documents: { [`conversations/${id}`]: dormant() },
+    members: [{ firstName: 'Jo & <a href="other">Lee</a>' }],
+  });
+  process.env.NEXT_PUBLIC_BASE_URL = "https://preview.example.test/";
+  await fixture.send();
+  const [mail] = fixture.emails;
+  const url = "https://preview.example.test/conversation/chat%20%232%3Fmode%3Dold%26open";
+  assert.ok(mail.text.endsWith(url));
+  assert.deepEqual([...mail.html.matchAll(/<a href="([^"]+)"/g)].map(match => match[1]), [url]);
+  assert.ok(mail.html.includes('src="https://preview.example.test/murphylogo.png"'));
+  assert.ok(mail.html.includes("Jo &amp; &lt;a href=&quot;other&quot;&gt;Lee&lt;/a&gt;"));
+});
+
+test("invalid or local app URLs cannot trigger a live send or leave a claim behind", async (t) => {
+  const fixture = await setup(t);
+  for (const value of [
+    "localhost", "http://localhost:3000", "https://127.0.0.1:3413", "https://[::1]",
+    "http://example.test", "https://name:pass@example.test", "https://example.test/login",
+    "https://example.test/?test=1", "https://example.test/#inbox",
+  ]) {
+    process.env.NEXT_PUBLIC_BASE_URL = value;
+    assert.equal((await fixture.send()).code, "invalid-reminder-origin");
+  }
+  assert.equal(fixture.emails.length, 0);
+  assert.equal(fixture.journals().length, 0);
+
+  process.env.CPANEL_SMTP_HOST = "127.0.0.1";
+  process.env.NEXT_PUBLIC_BASE_URL = "http://127.0.0.1:3413";
+  assert.equal((await fixture.send()).success, true);
+  assert.ok(fixture.emails[0].text.endsWith(`http://127.0.0.1:3413/conversation/${conversationId}`));
+});
+
+test("admin reminders address the team without assuming a name or membership in the chat", async (t) => {
+  const fixture = await setup(t);
+  process.env.NEXT_PUBLIC_BASE_URL = "https://preview.example.test/";
+  await fixture.send("admin");
+  const [mail] = fixture.emails;
+  assert.match(mail.text, /at least four weeks/);
+  assert.ok(mail.text.endsWith("https://preview.example.test/admin"));
+  assert.ok(mail.html.includes('href="https://preview.example.test/admin" class="button">Open admin dashboard</a>'));
+  assert.doesNotMatch(mail.text + mail.html, /Richard|\/conversation\//);
 });
 
 test("user and administrator reminders have independent claims and cooldowns", async (t) => {

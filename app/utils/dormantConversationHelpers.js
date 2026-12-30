@@ -8,6 +8,23 @@ import generateDormantConversationEmailTemplate from "../api/dormantConversation
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const SEND_LEASE_MS = 5 * 60 * 1000;
 const UNCERTAIN_RETRY_MS = 14 * 24 * 60 * 60 * 1000;
+const PUBLIC_APP_ORIGIN = "https://penpal.murphycharity.org";
+
+function reminderOrigin() {
+  const configured = process.env.NEXT_PUBLIC_BASE_URL?.trim();
+  if (!configured) return PUBLIC_APP_ORIGIN;
+  if (!URL.canParse(configured)) return null;
+  const url = new URL(configured);
+  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) return null;
+
+  // A loopback link is only useful when both the app and the mail capture are local.
+  const loopback = /^(?:localhost\.?|127\.\d+\.\d+\.\d+|\[?::1\]?)$/i;
+  if (loopback.test(url.hostname)) {
+    if (!loopback.test(process.env.CPANEL_SMTP_HOST)) return null;
+    return ["http:", "https:"].includes(url.protocol) ? url.origin : null;
+  }
+  return url.protocol === "https:" ? url.origin : null;
+}
 
 function address(value) {
   const normalized = String(value?.address ?? value ?? "").trim().toLowerCase();
@@ -93,22 +110,28 @@ function report(error, conversationId, reason) {
   console.error("Dormant reminder delivery failed", { error, conversationId, reason });
 }
 
-function makeMessage(conversationId, members, toEmails, reason, recipients) {
+function makeMessage(conversationId, members, toEmails, reason, recipients, baseUrl) {
   const names = members.map(({ firstName = "", lastName = "" }) =>
-    [firstName, lastName].filter(Boolean).join(" "));
-  const message = reason === "admin"
-    ? `Conversation ${conversationId}, involving ${formatList(names)} (${formatList(toEmails)}), has been inactive. Please consider contacting them.`
-    : "It has been at least two weeks since the last message in your conversation. Take a moment to catch up with your pen pal.";
+    [firstName, lastName].filter(Boolean).join(" ")).filter(Boolean);
+  const admin = reason === "admin";
+  const participants = [formatList(names), formatList(toEmails)].filter(Boolean).join(" · ");
+  const message = admin
+    ? `Conversation ${conversationId}${participants ? ` (${participants})` : ""} has been inactive for at least four weeks. Please consider contacting the participants.`
+    : "It has been at least two weeks since the last message in your conversation. Take a moment to catch up with your pen pal. " +
+      "If you need to sign in, you can find this conversation in your inbox.";
+  const buttonUrl = admin ? `${baseUrl}/admin` : `${baseUrl}/conversation/${encodeURIComponent(conversationId)}`;
+  const buttonLabel = admin ? "Open admin dashboard" : "Open conversation";
   return {
-    ...(reason === "admin" ? { to: recipients } : { bcc: recipients }),
+    ...(admin ? { to: recipients } : { bcc: recipients }),
     from: process.env.PENPAL_EMAIL,
     subject: "Conversation reminder",
-    text: message,
+    text: `${message}\n\n${buttonLabel}\n${buttonUrl}`,
     html: generateDormantConversationEmailTemplate({
-      baseUrl: process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3000",
-      recipientName: reason === "admin" ? "Richard" : formatList(names),
+      baseUrl,
+      recipientName: admin ? "" : formatList(names),
       message,
-      conversationId,
+      buttonUrl,
+      buttonLabel,
     }),
   };
 }
@@ -120,6 +143,8 @@ export async function sendEmail(conversationId, members, toEmails, reason) {
   const recipients = [...new Set((reason === "admin" ? [process.env.PENPAL_EMAIL] : toEmails)
     .map(address).filter(Boolean))];
   if (!recipients.length) return failure(conversationId, reason, "missing-recipient");
+  const baseUrl = reminderOrigin();
+  if (!baseUrl) return failure(conversationId, reason, "invalid-reminder-origin");
 
   const conversationRef = db.collection("conversations").doc(conversationId);
   // This journal is server-owned. It contains recipient hashes, never email bodies.
@@ -183,7 +208,7 @@ export async function sendEmail(conversationId, members, toEmails, reason) {
   const { targets, holds, messageAt, startedAt } = claim;
   const result = targets.length
     ? await sendAttempt(
-      makeMessage(conversationId, members, toEmails, reason, targets),
+      makeMessage(conversationId, members, toEmails, reason, targets, baseUrl),
       targets, conversationId, reason,
     )
     : { accepted: [], uncertain: [] };

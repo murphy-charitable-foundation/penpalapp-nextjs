@@ -1,9 +1,18 @@
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
 const generateDormantConversationEmailTemplate = ({
     baseUrl,
-    to,
     recipientName,
     message,
-    conversationId,
+    buttonUrl,
+    buttonLabel,
   }) => {
     const emailHtml = `
           <html>
@@ -87,7 +96,7 @@ const generateDormantConversationEmailTemplate = ({
             <body>
               <div class="container">
                 <div class="header-logo">
-                  <img src="${baseUrl}/murphylogo.png" alt="Logo" />
+                  <img src="${escapeHtml(baseUrl)}/murphylogo.png" alt="Logo" />
                   <div class="header-title">
                     <h1>MURPHY CHARITABLE FOUNDATION UGANDA</h1>
                     <div class="header-subtitle">
@@ -99,12 +108,12 @@ const generateDormantConversationEmailTemplate = ({
   
                 <h1>Reminder</h1>
   
-                <p>Hi ${recipientName || " "},</p>
+                <p>${recipientName ? `Hi ${escapeHtml(recipientName)},` : "Hello,"}</p>
   
-                <p>${message}</p>
+                <p>${escapeHtml(message)}</p>
   
                 <div class="button-container">
-                  <a href="${baseUrl}/conversation/${conversationId}" class="button">Open conversation</a>
+                  <a href="${escapeHtml(buttonUrl)}" class="button">${escapeHtml(buttonLabel)}</a>
                 </div>
   
                 <p>

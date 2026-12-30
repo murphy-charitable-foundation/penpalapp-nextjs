@@ -23,6 +23,18 @@ retry deadline intact. These intervals govern when an admin visit can trigger
 a scan. There is no scheduled background job. Successful reminders in mixed
 batches still contribute category-only analytics events.
 
+## Email links
+
+Member reminders link to `/conversation/<id>`. A member who needs to sign in
+can select the conversation from the inbox after login. Administrator reminders
+link to the general `/admin` dashboard. Both email formats use the same destination.
+
+Links and the logo default to `https://penpal.murphycharity.org`. For a separate
+deployment, set `NEXT_PUBLIC_BASE_URL` to its HTTPS origin before building.
+Use an origin without a path, credentials, query or fragment. A loopback URL
+is accepted only with a loopback SMTP host for local capture. Invalid settings
+return `invalid-reminder-origin` before a delivery is claimed or sent.
+
 ## Delivery coordination
 
 `dormantReminderDeliveries` is an Admin SDK journal. Its document key is the
