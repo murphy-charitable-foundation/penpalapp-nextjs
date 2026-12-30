@@ -25,9 +25,14 @@ batches still contribute category-only analytics events.
 
 ## Email links
 
-Member reminders link to `/conversation/<id>`. A member who needs to sign in
-can select the conversation from the inbox after login. Administrator reminders
-link to the general `/admin` dashboard. Both email formats use the same destination.
+Member and administrator reminders link to `/conversation/<id>` in both HTML
+and plain text. Sign-in and saved-account selection preserve the conversation
+ID. Ordinary admin sign-in without a conversation still opens `/admin`.
+
+Participants use the normal conversation view. An administrator opening
+another active conversation gets a read-only view of approved, pending and
+rejected messages. It skips drafts and leaves unread flags unchanged.
+Other accounts can switch profiles or return to their inbox.
 
 Links and the logo default to `https://penpal.murphycharity.org`. For a separate
 deployment, set `NEXT_PUBLIC_BASE_URL` to its HTTPS origin before building.

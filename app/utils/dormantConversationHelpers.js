@@ -118,9 +118,9 @@ function makeMessage(conversationId, members, toEmails, reason, recipients, base
   const message = admin
     ? `Conversation ${conversationId}${participants ? ` (${participants})` : ""} has been inactive for at least four weeks. Please consider contacting the participants.`
     : "It has been at least two weeks since the last message in your conversation. Take a moment to catch up with your pen pal. " +
-      "If you need to sign in, you can find this conversation in your inbox.";
-  const buttonUrl = admin ? `${baseUrl}/admin` : `${baseUrl}/conversation/${encodeURIComponent(conversationId)}`;
-  const buttonLabel = admin ? "Open admin dashboard" : "Open conversation";
+      "If prompted, sign in with the account you use for this conversation.";
+  const buttonUrl = `${baseUrl}/conversation/${encodeURIComponent(conversationId)}`;
+  const buttonLabel = "Open conversation";
   return {
     ...(admin ? { to: recipients } : { bcc: recipients }),
     from: process.env.PENPAL_EMAIL,

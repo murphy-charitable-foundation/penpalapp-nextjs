@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useLayoutEffect, useRef, useCallback, use } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { db } from "../../firebaseConfig";
 import {
   collection,
@@ -16,6 +16,7 @@ import {
 } from "firebase/firestore";
 import { getAuth, onAuthStateChanged } from "firebase/auth";
 import { useUser } from "../../../contexts/UserContext";
+import { conversationAccess, conversationIdFromPath, withConversation } from "../../utils/conversationNavigation";
 import {
   fetchRecipients,
   fetchDraft,
@@ -47,7 +48,7 @@ import ConfirmReportPopup from "../../../components/general/message/ConfirmRepor
 import MessageAttachments, {
   AttachmentViewer,
 } from "../../../components/general/message/MessageAttachments";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import MessagesSkeleton from "../../../components/loading/MessagesSkeleton";
 import Image from "next/image";
 import Dialog from "../../../components/general/Dialog";
@@ -74,8 +75,14 @@ const getMessageContentForSave = (content) => (content ?? "").trim();
 
 const isAttachmentProcessing = ({ status }) => status !== "done" && status !== "error";
 
-export default function Page(props) {
-  const { id } = use(props.params);
+const reviewStatuses = {
+  approved: "Approved",
+  pending_review: "Pending review",
+  rejected: "Rejected",
+};
+
+export default function Page() {
+  const id = conversationIdFromPath(usePathname());
   const { user } = useUser();
   usePageAnalytics("/conversation/[id]");
   return <Conversation key={JSON.stringify([id, user?.uid])} id={id} user={user} />;
@@ -129,6 +136,8 @@ function Conversation({ id, user }) {
   const [messagesRef, setMessagesRef] = useState(null);
 
   const [isLoading, setIsLoading] = useState(true);
+  const [access, setAccess] = useState(null);
+  const readOnly = access === "review";
   const [isSending, setIsSending] = useState(false);
   const [showCloseDialog, setShowCloseDialog] = useState(false);
   const [selectedMessageId, setSelectedMessageId] = useState(null);
@@ -1022,7 +1031,7 @@ function Conversation({ id, user }) {
     );
 
     if (shouldLogin) {
-      router.push("/login");
+      router.push(withConversation("/login", id));
     }
   };
 
@@ -1271,6 +1280,7 @@ function Conversation({ id, user }) {
   useEffect(() => {
     const auth = getAuth();
     let redirectTimer = null;
+    let disposed = false;
 
     const clearSensitiveState = () => {
       setUserRef(null);
@@ -1306,6 +1316,7 @@ function Conversation({ id, user }) {
 
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       setIsLoading(true);
+      setAccess(null);
 
       if (!currentUser) {
         if (redirectTimer) {
@@ -1316,7 +1327,7 @@ function Conversation({ id, user }) {
 
         redirectTimer = setTimeout(() => {
           if (!auth.currentUser) {
-            router.replace("/login");
+            router.replace(withConversation("/login", id));
           }
         }, 400);
 
@@ -1328,23 +1339,28 @@ function Conversation({ id, user }) {
         redirectTimer = null;
       }
 
+      const isCurrent = () => !disposed && auth.currentUser?.uid === currentUser.uid;
       const initializeData = async () => {
         try {
+          if (!id) return;
           const conversationRef = doc(db, "conversations", id);
           const conversationDoc = await getDoc(conversationRef);
-
-          if (!conversationDoc.exists()) {
-            logError(new Error("Conversation does not exist"), {
-              description: `Conversation does not exist: ${id}`,
-            });
-            return;
-          }
+          if (!isCurrent()) return;
+          if (!conversationDoc.exists()) return;
 
           const userDocRef = doc(db, "users", currentUser.uid);
-          setUserRef(userDocRef);
-
           const userDoc = await getDoc(userDocRef);
-          if (userDoc.exists()) {
+          if (!isCurrent()) return;
+          // Require a fresh role for access outside the user's own conversations.
+          const mode = conversationAccess(
+            conversationDoc.data(),
+            currentUser.uid,
+            userDoc.metadata?.fromCache ? null : userDoc.data()?.user_type,
+          );
+          if (!mode) return;
+          const reviewing = mode === "review";
+          if (!reviewing) setUserRef(userDocRef);
+          if (!reviewing && userDoc.exists()) {
             const userData = userDoc.data();
 
             if (userData.location) {
@@ -1363,6 +1379,7 @@ function Conversation({ id, user }) {
           }
 
           const fetchedRecipients = await fetchRecipients(id);
+          if (!isCurrent()) return;
           setRecipients(fetchedRecipients || []);
 
           if (fetchedRecipients?.length > 0) {
@@ -1371,9 +1388,9 @@ function Conversation({ id, user }) {
           }
 
           const lRef = collection(conversationRef, "messages");
-          setMessagesRef(lRef);
+          if (!reviewing) setMessagesRef(lRef);
 
-          const draftData = await fetchDraft(id, userDocRef, false);
+          const draftData = reviewing ? null : await fetchDraft(id, userDocRef, false);
 
           if (draftData && draftData.status === "draft") {
             const restoredAttachments = await restoreAttachmentQueue({
@@ -1408,25 +1425,16 @@ function Conversation({ id, user }) {
             setHasDraftContent(false);
           }
 
-          if (fetchedRecipients?.length > 0) {
-            const userRefDoc = doc(db, "users", currentUser.uid);
-
-            const myMessagesQuery = query(
-              lRef,
-              where("sent_by", "==", userRefDoc),
-              orderBy("created_at", "asc")
-            );
-
-            const sentMessagesQuery = query(
-              lRef,
-              where("status", "==", "approved"),
-              orderBy("created_at", "asc")
-            );
-
-            const [mySnap, sentSnap] = await Promise.all([
-              getDocs(myMessagesQuery),
-              getDocs(sentMessagesQuery),
-            ]);
+          if (reviewing || fetchedRecipients?.length > 0) {
+            const statusFilter = reviewing
+              ? where("status", "in", Object.keys(reviewStatuses))
+              : where("status", "==", "approved");
+            const queries = [query(lRef, statusFilter, orderBy("created_at", "asc"))];
+            if (!reviewing) {
+              queries.unshift(query(lRef, where("sent_by", "==", userDocRef), orderBy("created_at", "asc")));
+            }
+            const snapshots = await Promise.all(queries.map((q) => getDocs(q)));
+            if (!isCurrent()) return;
 
             const all = [];
 
@@ -1453,8 +1461,7 @@ function Conversation({ id, user }) {
               });
             };
 
-            pushDocs(mySnap);
-            pushDocs(sentSnap);
+            snapshots.forEach(pushDocs);
 
             const unique = Array.from(
               new Map(all.map((m) => [m.id, m])).values()
@@ -1475,7 +1482,7 @@ function Conversation({ id, user }) {
                     message.senderLocation = recipient.location || "";
                   }
 
-                  if (message?.unread) {
+                  if (!reviewing && message?.unread) {
                     await updateDoc(doc(lRef, message.id), {
                       unread: false,
                     });
@@ -1490,13 +1497,16 @@ function Conversation({ id, user }) {
           } else {
             setAllMessages([]);
           }
+          if (isCurrent()) setAccess(mode);
         } catch (error) {
-          logError(error, {
-            description: "INITIALIZATION ERROR:",
-          });
+          if (!isCurrent() || error.code === "permission-denied") return;
+          setAccess("error");
+          logError(error, { description: "Failed to load conversation" });
         } finally {
-          setIsLoading(false);
-          setIsSendButtonDisabled(false);
+          if (isCurrent()) {
+            setIsLoading(false);
+            setIsSendButtonDisabled(false);
+          }
         }
       };
 
@@ -1504,6 +1514,7 @@ function Conversation({ id, user }) {
     });
 
     return () => {
+      disposed = true;
       unsubscribe();
 
       if (redirectTimer) {
@@ -1528,11 +1539,33 @@ function Conversation({ id, user }) {
     return <MessagesSkeleton />;
   }
 
+  if (!access || access === "error") {
+    const failed = access === "error";
+    const openInbox = () => router.replace("/inbox");
+    return (
+      <Dialog
+        isOpen
+        onClose={openInbox}
+        title={failed ? "Couldn’t load conversation" : "Conversation unavailable"}
+        content={failed
+          ? "Check your connection and try again."
+          : "This conversation may have been removed or shared with another account."}
+        buttons={[
+          { text: "Open inbox", onClick: openInbox, variant: "secondary" },
+          failed
+            ? { text: "Try again", onClick: () => window.location.reload() }
+            : { text: "Choose account", onClick: () => router.replace(withConversation("/choose-account", id)) },
+        ]}
+      />
+    );
+  }
+
   const selectMessage = (messageId) => {
     setSelectedMessageId(messageId === selectedMessageId ? null : messageId);
   };
 
   const truncateMessage = (message) => {
+    if (!message) return "";
     if (message.length <= 30) {
       return message;
     }
@@ -1578,42 +1611,47 @@ function Conversation({ id, user }) {
         <div className="bg-blue-100 p-4 flex items-center justify-between border-b min-h-[64px]">
           <button
             disabled={draftActionDisabled || waitingForDraftUploads}
-            onClick={() => attachmentSelection.runTransition(handleCloseMessage)}
+            onClick={readOnly
+              ? () => router.push("/admin")
+              : () => attachmentSelection.runTransition(handleCloseMessage)}
             className="text-gray-700 cursor-pointer hover:text-gray-900 pl-3 disabled:opacity-50"
             title={waitingForDraftUploads ? "Waiting for attachments to save to your draft" : "Close conversation"}
           >
             X
           </button>
 
-          {/* Keep header layout stable (no mount/unmount jumps) */}
-          <div className="w-10 h-10 flex items-center justify-center">
-            {isSendButtonDisabled || isUpdatingFirebase ? (
-              <div className="w-6 h-6 flex items-center justify-center">
-                <div className="w-4 h-4 border-2 border-gray-400 border-t-blue-600 rounded-full animate-spin"></div>
-              </div>
-            ) : (
-              <button
-                onClick={() => attachmentSelection.runTransition(handleSendMessage)}
-                disabled={!isEditing || !canSendMessage()}
-                className={`p-1 ${
-                  !isEditing || !canSendMessage()
-                    ? "cursor-not-allowed opacity-50"
-                    : "hover:bg-blue-200 rounded"
-                }`}
-                style={{ visibility: isEditing ? "visible" : "hidden" }}
-              >
-                <Image
-                  src="/send-message-icon.png"
-                  alt={editingMessageId ? "Update message" : "Send message"}
-                  width={32}
-                  height={33}
-                  style={{ width: 30, height: "auto" }}
-                  className="object-contain"
-                  id="send-message"
-                />
-              </button>
-            )}
-          </div>
+          {readOnly ? (
+            <span className="text-sm font-medium text-blue-900">Admin view · Read-only</span>
+          ) : (
+            <div className="w-10 h-10 flex items-center justify-center">
+              {isSendButtonDisabled || isUpdatingFirebase ? (
+                <div className="w-6 h-6 flex items-center justify-center">
+                  <div className="w-4 h-4 border-2 border-gray-400 border-t-blue-600 rounded-full animate-spin"></div>
+                </div>
+              ) : (
+                <button
+                  onClick={() => attachmentSelection.runTransition(handleSendMessage)}
+                  disabled={!isEditing || !canSendMessage()}
+                  className={`p-1 ${
+                    !isEditing || !canSendMessage()
+                      ? "cursor-not-allowed opacity-50"
+                      : "hover:bg-blue-200 rounded"
+                  }`}
+                  style={{ visibility: isEditing ? "visible" : "hidden" }}
+                >
+                  <Image
+                    src="/send-message-icon.png"
+                    alt={editingMessageId ? "Update message" : "Send message"}
+                    width={32}
+                    height={33}
+                    style={{ width: 30, height: "auto" }}
+                    className="object-contain"
+                    id="send-message"
+                  />
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* ===== EDITING BANNER ===== */}
@@ -1687,6 +1725,9 @@ function Conversation({ id, user }) {
 
         {/* ===== MESSAGES ===== */}
         <div className="flex-1 overflow-y-auto bg-gray-100">
+          {readOnly && !allMessages.length && (
+            <p className="p-6 text-center text-gray-600">No submitted messages to review.</p>
+          )}
           {allMessages.map((message, index) => {
             const messageId = message.id;
             const isSelected = selectedMessageId === messageId;
@@ -1739,6 +1780,11 @@ function Conversation({ id, user }) {
                       </div>
 
                       <div className="flex flex-col items-end gap-1">
+                        {readOnly && (
+                          <span className="text-xs font-medium text-blue-900">
+                            {reviewStatuses[message.status]}
+                          </span>
+                        )}
                         <div className="text-gray-500 text-sm">
                           {formatTimestamp(message.created_at)}
                         </div>
@@ -1759,7 +1805,7 @@ function Conversation({ id, user }) {
                           fileNames={message.attachments}
                         />
 
-                        <div className="flex items-center justify-end w-full">
+                        {!readOnly && <div className="flex items-center justify-end w-full">
                           {!isSenderUser && (
                             <button
                               onClick={async (e) => {
@@ -1856,7 +1902,7 @@ function Conversation({ id, user }) {
                               )}
                             </>
                           )}
-                        </div>
+                        </div>}
                       </div>
                     </div>
                   )}
@@ -1868,7 +1914,7 @@ function Conversation({ id, user }) {
         </div>
 
         {/* ===== REPLY ===== */}
-        <div className="bg-white">
+        {!readOnly && <div className="bg-white">
           <div className="flex items-center justify-center px-4 py-2">
             <div className="flex items-center gap-2">
               <button
@@ -2044,7 +2090,7 @@ function Conversation({ id, user }) {
               />
             </div>
           )}
-        </div>
+        </div>}
 
         {/* ===== POPUPS ===== */}
         {showCloseDialog && (

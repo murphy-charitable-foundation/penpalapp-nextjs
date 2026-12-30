@@ -492,7 +492,7 @@ test("member reminders link to the public conversation and describe inactivity e
   const [mail] = fixture.emails;
   const url = `https://penpal.murphycharity.org/conversation/${conversationId}`;
   assert.match(mail.text, /at least two weeks since the last message/i);
-  assert.match(mail.text, /sign in.*inbox/);
+  assert.match(mail.text, /sign in with the account you use for this conversation/);
   assert.ok(mail.html.includes(mail.text.split("\n")[0]));
   assert.ok(mail.text.endsWith(url));
   assert.ok(mail.html.includes(`href="${url}" class="button">Open conversation</a>`));
@@ -535,15 +535,16 @@ test("invalid or local app URLs cannot trigger a live send or leave a claim behi
   assert.ok(fixture.emails[0].text.endsWith(`http://127.0.0.1:3413/conversation/${conversationId}`));
 });
 
-test("admin reminders address the team without assuming a name or membership in the chat", async (t) => {
+test("admin reminders link directly to the conversation for review", async (t) => {
   const fixture = await setup(t);
   process.env.NEXT_PUBLIC_BASE_URL = "https://preview.example.test/";
   await fixture.send("admin");
   const [mail] = fixture.emails;
   assert.match(mail.text, /at least four weeks/);
-  assert.ok(mail.text.endsWith("https://preview.example.test/admin"));
-  assert.ok(mail.html.includes('href="https://preview.example.test/admin" class="button">Open admin dashboard</a>'));
-  assert.doesNotMatch(mail.text + mail.html, /Richard|\/conversation\//);
+  const url = `https://preview.example.test/conversation/${conversationId}`;
+  assert.ok(mail.text.endsWith(url));
+  assert.ok(mail.html.includes(`href="${url}" class="button">Open conversation</a>`));
+  assert.doesNotMatch(mail.text + mail.html, /Richard|\/admin\b/);
 });
 
 test("user and administrator reminders have independent claims and cooldowns", async (t) => {

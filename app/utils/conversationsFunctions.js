@@ -346,29 +346,30 @@ export const fetchRecipients = async (id) => {
 
   const currentUserUid = auth.currentUser.uid;
 
-  const users = conversation
-    .data()
-    .members.filter((m) => m.id !== currentUserUid);
+  // Reminder links can also point to older chats that store member UIDs directly.
+  const recipientIds = conversation.data().members
+    .map(member => typeof member === "string" ? member : member?.id)
+    .filter(uid => uid && uid !== currentUserUid);
   const members = [];
 
-  for (const user of users) {
-    const selectedUserDocRef = doc(db, "users", user.id);
+  for (const uid of recipientIds) {
+    const selectedUserDocRef = doc(db, "users", uid);
     const selUser = await getDoc(selectedUserDocRef);
     const userData = selUser.data(); // utility/helper variable
 
     // Call the only source of profile; protect against unexpected throws
     let pfpUrl = null;
     try {
-      pfpUrl = await getUserPfp(user.id);
+      pfpUrl = await getUserPfp(uid);
     } catch (error) {
       logError(error, {
-        description: `Error fetching profile image for recipient: ${user.id}`,
+        description: `Error fetching profile image for recipient: ${uid}`,
       });
       pfpUrl = null;
     }
 
     // Push the data; if pfpUrl is null, pfp is null as well; UI should handle the default
-    members.push({ ...userData, id: user.id, pfp: pfpUrl });
+    members.push({ ...userData, id: uid, pfp: pfpUrl });
   }
   return members;
 };

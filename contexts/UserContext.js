@@ -8,6 +8,7 @@ import { getUserPfp } from '../app/utils/avatarUtils';
 import { setAnalyticsUserType } from '../app/utils/analytics';
 import LoadingSpinner from '../components/loading/LoadingSpinner';
 import { PUBLIC_PATHS } from "../app/utils/publicPaths";
+import { conversationIdFromPath, withConversation } from "../app/utils/conversationNavigation";
 
 const UserContext = createContext();
 
@@ -75,7 +76,9 @@ export function UserProvider({ children }) {
         setAnalyticsUserType(null);
 
         if (!PUBLIC_PATHS.includes(pathname)) {
-          router.push('/login');
+          const conversationId = conversationIdFromPath(pathname);
+          if (conversationId) router.replace(withConversation('/login', conversationId));
+          else router.push('/login');
         }
         setLoading(false);
       }
