@@ -20,7 +20,6 @@ import {
   fetchDraft,
   getMessageSummary,
 } from "../../utils/conversationsFunctions";
-import { getUserPfp } from "../../utils/avatarUtils";
 
 import {
   createAttachmentFromFile,
@@ -75,12 +74,20 @@ const isAttachmentProcessing = ({ status }) => status !== "done" && status !== "
 
 export default function Page(props) {
   const { id } = use(props.params);
-  const { user } = useUser();
+  const { user, userDocRef, profileImage } = useUser();
   usePageAnalytics("/conversation/[id]");
-  return <Conversation key={JSON.stringify([id, user?.uid])} id={id} user={user} />;
+  return (
+    <Conversation
+      key={JSON.stringify([id, user?.uid])}
+      id={id}
+      user={user}
+      contextUserDocRef={userDocRef}
+      contextProfileImage={profileImage}
+    />
+  );
 }
 
-function Conversation({ id, user }) {
+function Conversation({ id, user, contextUserDocRef, contextProfileImage }) {
   const router = useRouter();
   const messagesEndRef = useRef(null);
   const textAreaRef = useRef(null);
@@ -102,9 +109,9 @@ function Conversation({ id, user }) {
   const editSessionUploadFileNamesRef = useRef(new Set());
   const editSessionUploadPromisesRef = useRef(new Set());
 
-  const [userRef, setUserRef] = useState(null);
+  const userRef = contextUserDocRef || (user?.uid ? doc(db, "users", user.uid) : null);
   const [userLocation, setUserLocation] = useState("");
-  const [profileImage, setProfileImage] = useState("");
+  const profileImage = contextProfileImage || "";
 
   const [messageContent, setMessageContent] = useState("");
   const [draft, setDraftState] = useState(null);
@@ -1270,10 +1277,7 @@ function Conversation({ id, user }) {
     let redirectTimer = null;
 
     const clearSensitiveState = () => {
-      setUserRef(null);
       setUserLocation("");
-      setProfileImage("");
-
       setAllMessages([]);
       setRecipients([]);
       setRecipientName("");
@@ -1337,26 +1341,10 @@ function Conversation({ id, user }) {
             return;
           }
 
-          const userDocRef = doc(db, "users", currentUser.uid);
-          setUserRef(userDocRef);
-
-          const userDoc = await getDoc(userDocRef);
-          if (userDoc.exists()) {
-            const userData = userDoc.data();
-
-            if (userData.location) {
-              setUserLocation(userData.location);
-            }
-
-            try {
-              const downloaded = await getUserPfp(currentUser.uid);
-              setProfileImage(downloaded || "");
-            } catch (error) {
-              logError(error, {
-                description: "Failed to load profile image",
-              });
-              setProfileImage("");
-            }
+          const userDocRef = contextUserDocRef || doc(db, "users", currentUser.uid);
+          const currentUserDoc = await getDoc(userDocRef);
+          if (currentUserDoc.exists()) {
+            setUserLocation(currentUserDoc.data().location || "");
           }
 
           const fetchedRecipients = await fetchRecipients(id);
@@ -1507,7 +1495,14 @@ function Conversation({ id, user }) {
         clearTimeout(redirectTimer);
       }
     };
-  }, [clearPendingAttachments, id, router, setDraft, setEditingMessageId]);
+  }, [
+    clearPendingAttachments,
+    contextUserDocRef,
+    id,
+    router,
+    setDraft,
+    setEditingMessageId,
+  ]);
 
   useEffect(() => {
     return () => {

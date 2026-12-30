@@ -9,6 +9,24 @@ import {
 import { updateDoc, doc } from "firebase/firestore";
 import { auth, storage, db } from "@/app/firebaseConfig";
 import { logError } from "./analytics";
+import {
+  clearAllCachedProfileImageUrls,
+  clearCachedProfileImageUrl,
+  getOrLoadProfileImageUrl,
+  rememberProfileImageUrl,
+} from "./profileImageUrlCache";
+
+export const cacheUserPfp = (uid, url) => {
+  rememberProfileImageUrl(uid, url);
+};
+
+export const clearCachedUserPfp = (uid) => {
+  clearCachedProfileImageUrl(uid);
+};
+
+export const clearAllCachedUserPfps = () => {
+  clearAllCachedProfileImageUrls();
+};
 
 export const uploadProfilePicture = async (
   uid,
@@ -48,6 +66,7 @@ export const uploadProfilePicture = async (
             if (url) {
               try {
                 await updateDoc(doc(db, "users", uid), { photo_uri: url });
+                cacheUserPfp(uid, url);
                 resolve(url);
               } catch (firestoreError) {
                 logError(firestoreError, {
@@ -90,25 +109,23 @@ export const getUserPfp = async (uid) => {
     return null;
   }
 
-  try {
-    const userFolderRef = ref(storage, `users/${uid}`);
-    const result = await list(userFolderRef, { maxResults: 10 });
-    const profileImageRef = result.items.find(
-      (item) => item.name === "profile-image",
-    );
+  return getOrLoadProfileImageUrl(uid, async () => {
+    try {
+      const userFolderRef = ref(storage, `users/${uid}`);
+      const result = await list(userFolderRef, { maxResults: 10 });
+      const profileImageRef = result.items.find(
+        (item) => item.name === "profile-image",
+      );
 
-    if (!profileImageRef) {
+      return profileImageRef ? await getDownloadURL(profileImageRef) : null;
+    } catch (error) {
+      logError(error, {
+        description: `Error fetching profile image for user: ${uid}`,
+      });
+
       return null;
     }
-
-    return await getDownloadURL(profileImageRef);
-  } catch (error) {
-    logError(error, {
-      description: `Error fetching profile image for user: ${uid}`,
-    });
-
-    return null;
-  }
+  });
 };
 
 export const base64ToBlob = (base64, type = "image/jpeg") => {

@@ -22,7 +22,7 @@ export default function KidCard({ kid, calculateAge }) {
     ? [hobbyData.trim()]
     : [];
 
-  const age = calculateAge(kid?.birthday);
+  const age = kid?.age ?? calculateAge(kid?.birthday);
 
   return (
     <div

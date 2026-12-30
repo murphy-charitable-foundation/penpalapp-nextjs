@@ -17,6 +17,12 @@
 
 import { getDoc } from 'firebase/firestore';
 import { encryptData, decryptData } from './cacheCrypto';
+import {
+  CACHE_SCHEMA_VERSION,
+  pickCachedProfileFields,
+  isValidCachedProfile,
+  isValidCacheEnvelope,
+} from './profileCacheSchema';
 
 /** Build a per-user storage key so different accounts never collide. */
 const storageKey = (uid) => `cached-user-${uid}`;
@@ -47,9 +53,6 @@ const bumpVersion = (key) => {
   }
 };
 
-/** How long a cached entry is considered fresh (5 minutes). */
-const CACHE_TTL_MS = 5 * 60 * 1000;
-
 /**
  * Read the cached user object from localStorage.
  * Returns the parsed user object, or null if nothing is cached
@@ -77,23 +80,9 @@ export const getCachedUser = async (uid) => {
     if (!raw) return null;
 
     const encrypted = JSON.parse(raw);
-    const { user, cachedAt } = await decryptData(encrypted, uid);
+    const envelope = await decryptData(encrypted, uid);
 
-    if (
-      !Number.isFinite(cachedAt) ||
-      cachedAt > Date.now() ||
-      !user ||
-      typeof user !== 'object' ||
-      Array.isArray(user) ||
-      typeof user.first_name !== 'string' ||
-      typeof user.user_type !== 'string' ||
-      Object.keys(user).length !== 2
-    ) {
-      removeIfUnchanged();
-      return null;
-    }
-
-    if (Date.now() - cachedAt > CACHE_TTL_MS) {
+    if (!isValidCacheEnvelope(envelope)) {
       removeIfUnchanged();
       return null;
     }
@@ -102,7 +91,7 @@ export const getCachedUser = async (uid) => {
       return null;
     }
 
-    return user;
+    return envelope.user;
   } catch {
     removeIfUnchanged();
     return null;
@@ -122,6 +111,9 @@ export const setCachedUser = async (
 ) => {
   if (!uid || !isRequestValid()) return;
 
+  const cachedProfile = pickCachedProfileFields(user);
+  if (!isValidCachedProfile(cachedProfile)) return;
+
   const version = readVersion(uid);
   if (version === null) return;
 
@@ -130,8 +122,9 @@ export const setCachedUser = async (
 
   try {
     const envelope = {
-      user,
+      user: cachedProfile,
       cachedAt: Date.now(),
+      cacheVersion: CACHE_SCHEMA_VERSION,
     };
 
     const encrypted = await encryptData(envelope, uid);
@@ -227,10 +220,11 @@ export const getUserData = async (
   if (userDoc.exists()) {
     const data = userDoc.data();
 
-    const fetchedUserData = {
+    const fetchedUserData = pickCachedProfileFields({
+      ...data,
       first_name: data.first_name || '',
       user_type: data.user_type || 'Unknown Type',
-    };
+    });
     if (!isRequestValid()) {
       return null;
     }
