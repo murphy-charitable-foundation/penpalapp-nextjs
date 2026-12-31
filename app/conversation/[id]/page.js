@@ -30,8 +30,10 @@ import {
   formatFileSize,
   getCachedAttachmentQueue,
   getCompletedAttachmentFileNamesForSave,
+  getDroppedAttachmentFiles,
   getMessageAttachmentFileNames,
   getAvailableAttachmentFileName,
+  isFileDrag,
   resolveMessageAttachmentPreview,
   restoreAttachmentQueue,
   sanitizeFileName,
@@ -83,12 +85,25 @@ const reviewStatuses = {
 
 export default function Page() {
   const id = conversationIdFromPath(usePathname());
-  const { user } = useUser();
+  const { user, userType } = useUser();
   usePageAnalytics("/conversation/[id]");
-  return <Conversation key={JSON.stringify([id, user?.uid])} id={id} user={user} />;
+  return (
+    <Conversation
+      key={JSON.stringify([id, user?.uid])}
+      id={id}
+      user={user}
+      userType={userType}
+    />
+  );
 }
 
-function Conversation({ id, user }) {
+function Conversation({ id, user, userType }) {
+  const canComposeByRole =
+    !!user?.uid &&
+    !!userType &&
+    userType !== "admin" &&
+    userType !== "Unknown Type";
+
   const router = useRouter();
   const messagesEndRef = useRef(null);
   const textAreaRef = useRef(null);
@@ -109,6 +124,7 @@ function Conversation({ id, user }) {
   const editingMessageIdRef = useRef(null);
   const editSessionUploadFileNamesRef = useRef(new Set());
   const editSessionUploadPromisesRef = useRef(new Set());
+  const dragDepthRef = useRef(0);
 
   const [userRef, setUserRef] = useState(null);
   const [userLocation, setUserLocation] = useState("");
@@ -138,9 +154,10 @@ function Conversation({ id, user }) {
   const [isLoading, setIsLoading] = useState(true);
   const [access, setAccess] = useState(null);
   const readOnly = access === "review";
+  const canUserSendMessages = access === "member" && canComposeByRole;
   const [isSending, setIsSending] = useState(false);
   const [showCloseDialog, setShowCloseDialog] = useState(false);
-  const [selectedMessageId, setSelectedMessageId] = useState(null);
+  const [selectedMessageIds, setSelectedMessageIds] = useState([]);
   const [isEditing, setIsEditing] = useState(false);
 
   const [isSendButtonDisabled, setIsSendButtonDisabled] = useState(false);
@@ -154,6 +171,7 @@ function Conversation({ id, user }) {
 
   const [pendingAttachments, setPendingAttachments] = useState([]);
   const [attachmentErrors, setAttachmentErrors] = useState([]);
+  const [isDraggingAttachments, setIsDraggingAttachments] = useState(false);
   const [composerBusy, setComposerBusy] = useState(false);
   const [attachmentSelection] = useState(() =>
     createAttachmentSelection(validateAttachmentFiles, setComposerBusy),
@@ -199,6 +217,23 @@ function Conversation({ id, user }) {
       for (const controller of controllers.values()) controller.abort();
     };
   }, [attachmentSelection]);
+
+  useEffect(() => {
+    const preventFileNavigation = (event) => {
+      if (!isFileDrag(event.dataTransfer)) return;
+      event.preventDefault();
+      if (event.type === "drop") {
+        dragDepthRef.current = 0;
+        setIsDraggingAttachments(false);
+      }
+    };
+    window.addEventListener("dragover", preventFileNavigation);
+    window.addEventListener("drop", preventFileNavigation);
+    return () => {
+      window.removeEventListener("dragover", preventFileNavigation);
+      window.removeEventListener("drop", preventFileNavigation);
+    };
+  }, []);
 
   useEffect(() => {
     const previewCache = draftAttachmentPreviewCacheRef.current;
@@ -461,6 +496,8 @@ function Conversation({ id, user }) {
   };
 
   const handleAddAttachment = ({ file, mediaKind, preserveOriginalAudio }) => {
+    if (!canUserSendMessages) return;
+
     const fileName = sanitizeFileName(file.name);
     if (activeAttachmentFileNamesRef.current.has(fileName)) {
       alert(`Please wait for the previous upload of "${fileName}" to finish.`);
@@ -504,19 +541,50 @@ function Conversation({ id, user }) {
     inputRef.current?.click();
   };
 
-  const selectAttachmentFiles = (files) => {
-    if (!files?.length) return;
+  const selectAttachmentFiles = (files, rejected = false) => {
+    if (!files?.length && !rejected) return;
     if (!user?.uid) return handleRequireLogin();
+    if (composerBusy || isSending) {
+      setAttachmentErrors(["Please wait for the current action to finish."]);
+      return;
+    }
     setAttachmentErrors([]);
     return attachmentSelection.select(files, {
       onAdd: handleAddAttachment,
-      onErrors: setAttachmentErrors,
+      onErrors: (errors) => setAttachmentErrors([
+        ...(rejected ? ["Folders and unreadable files cannot be attached."] : []),
+        ...errors,
+      ]),
     });
   };
 
   const handleAttachmentFiles = (event) => {
     selectAttachmentFiles(event.currentTarget.files);
     event.currentTarget.value = "";
+  };
+
+  const handleAttachmentDragEnter = (event) => {
+    if (!isFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDraggingAttachments(true);
+  };
+
+  const handleAttachmentDragLeave = (event) => {
+    if (!isFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setIsDraggingAttachments(false);
+  };
+
+  const handleAttachmentDrop = (event) => {
+    if (!isFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDraggingAttachments(false);
+    const { files, rejected } = getDroppedAttachmentFiles(event.dataTransfer);
+    if (files.length || rejected) selectAttachmentFiles(files, rejected);
+    else setAttachmentErrors(["No readable files were dropped."]);
   };
 
   const handleRequestDeleteAttachment = (attachment) => {
@@ -625,7 +693,7 @@ function Conversation({ id, user }) {
       draftAttachments,
       targetDraftId = null,
     ) => {
-      if (!user?.uid || !messagesRef || isSending) {
+      if (!canUserSendMessages || !user?.uid || !messagesRef || isSending) {
         return null;
       }
 
@@ -724,6 +792,7 @@ function Conversation({ id, user }) {
     },
     [
       user,
+      canUserSendMessages,
       messagesRef,
       isSending,
       userRef,
@@ -759,6 +828,8 @@ function Conversation({ id, user }) {
   );
 
   const handleMessageChange = async (e) => {
+    if (!canUserSendMessages) return;
+
     const newContent = e.target.value;
 
     setMessageContent(newContent);
@@ -811,6 +882,8 @@ function Conversation({ id, user }) {
   };
 
   const handleUpdateMessage = async () => {
+    if (!canUserSendMessages) return;
+
     const nextContent = getMessageContentForSave(messageContent);
     const hasAttachments =
       attachmentFileNamesToSave(pendingAttachments)?.length > 0;
@@ -890,7 +963,7 @@ function Conversation({ id, user }) {
       setEditingMessageOriginalContent("");
       setAttachmentErrors([]);
       setQueuedAttachmentDeletes([]);
-      setSelectedMessageId(null);
+      setSelectedMessageIds([]);
 
       setAllMessages((prev) => {
         return prev.map((msg) => {
@@ -929,6 +1002,8 @@ function Conversation({ id, user }) {
   };
 
   const handleSendMessage = async () => {
+    if (!canUserSendMessages) return;
+
     if (pendingAttachmentsRef.current.some((item) => item.status !== "done")) return;
     if (editingMessageId) {
       return handleUpdateMessage();
@@ -1076,7 +1151,7 @@ function Conversation({ id, user }) {
         setQueuedAttachmentDeletes([]);
         setIsEditing(false);
         setHasDraftContent(false);
-        setSelectedMessageId(null);
+        setSelectedMessageIds([]);
         clearPendingAttachments();
         router.push("/inbox");
       }
@@ -1113,7 +1188,7 @@ function Conversation({ id, user }) {
       setQueuedAttachmentDeletes([]);
       setIsEditing(false);
       setHasDraftContent(false);
-      setSelectedMessageId(null);
+      setSelectedMessageIds([]);
     }
 
     clearPendingAttachments();
@@ -1132,6 +1207,8 @@ function Conversation({ id, user }) {
 
   // FIXED: Save draft before switching to edit mode
   const handleEditMessage = async (message) => {
+    if (!canUserSendMessages) return;
+
     if (
       editingMessageIdRef.current ||
       pendingAttachmentsRef.current.some((attachment) => attachment.status !== "done") ||
@@ -1176,7 +1253,7 @@ function Conversation({ id, user }) {
     setHasDraftContent(
       Boolean(message.content?.trim()) || cachedAttachments.length > 0,
     );
-    setSelectedMessageId(null);
+    setSelectedMessageIds([]);
 
     setTimeout(() => {
       textAreaRef.current?.focus();
@@ -1201,6 +1278,8 @@ function Conversation({ id, user }) {
   };
 
   const handleReplyClick = async () => {
+    if (!canUserSendMessages) return;
+
     logButtonEvent("Reply composer clicked", "/conversation/[id]");
     if (editingMessageIdRef.current) return;
     setIsEditing(true);
@@ -1300,7 +1379,7 @@ function Conversation({ id, user }) {
       setEditingMessageOriginalContent("");
 
       setShowCloseDialog(false);
-      setSelectedMessageId(null);
+      setSelectedMessageIds([]);
       setIsEditing(false);
 
       setIsSending(false);
@@ -1373,7 +1452,9 @@ function Conversation({ id, user }) {
           const lRef = collection(conversationRef, "messages");
           if (!reviewing) setMessagesRef(lRef);
 
-          const draftData = reviewing ? null : await fetchDraft(id, userDocRef, false);
+          const draftData = !reviewing && canComposeByRole
+            ? await fetchDraft(id, userDocRef, false)
+            : null;
 
           if (draftData && draftData.status === "draft") {
             const restoredAttachments = await restoreAttachmentQueue({
@@ -1500,7 +1581,7 @@ function Conversation({ id, user }) {
       disposed = true;
       unsubscribe();
     };
-  }, [clearPendingAttachments, id, setDraft, setEditingMessageId]);
+  }, [canComposeByRole, clearPendingAttachments, id, setDraft, setEditingMessageId]);
 
   useEffect(() => {
     return () => {
@@ -1540,7 +1621,11 @@ function Conversation({ id, user }) {
   }
 
   const selectMessage = (messageId) => {
-    setSelectedMessageId(messageId === selectedMessageId ? null : messageId);
+    setSelectedMessageIds((selectedIds) =>
+      selectedIds.includes(messageId)
+        ? selectedIds.filter((selectedId) => selectedId !== messageId)
+        : [...selectedIds, messageId],
+    );
   };
 
   const truncateMessage = (message) => {
@@ -1571,6 +1656,7 @@ function Conversation({ id, user }) {
   const waitingForDraftUploads = !editingMessageId && pendingAttachments.some(isAttachmentProcessing);
   const canSendMessage = () => {
     return (
+      canUserSendMessages &&
       (messageContent.trim().length > 0 || pendingAttachments.length > 0) &&
       !isSending &&
       !draftActionDisabled &&
@@ -1692,7 +1778,7 @@ function Conversation({ id, user }) {
 
                 setEditingMessageId(null);
                 setEditingMessageOriginalContent("");
-                setSelectedMessageId(null);
+                setSelectedMessageIds([]);
               })}
               className="text-amber-600 hover:text-amber-800 text-sm underline shrink-0 whitespace-nowrap disabled:opacity-50"
             >
@@ -1709,7 +1795,7 @@ function Conversation({ id, user }) {
           )}
           {allMessages.map((message, index) => {
             const messageId = message.id;
-            const isSelected = selectedMessageId === messageId;
+            const isSelected = selectedMessageIds.includes(messageId);
             const isSenderUser = message.sent_by?.id === user?.uid;
             const sender = recipients.find(
               (recipient) => recipient.id === message.sent_by?.id,
@@ -1849,7 +1935,7 @@ function Conversation({ id, user }) {
                               )}
 
                               {/* PENDING REVIEW → GRAY DASHED CHECK */}
-                              {message.status === "pending_review" && (
+                              {canUserSendMessages && message.status === "pending_review" && (
                                 <div className="flex items-center justify-end w-full">
                                   {/* Wrapper so the check can stick to the button */}
                                   <div className="relative inline-flex">
@@ -1893,7 +1979,18 @@ function Conversation({ id, user }) {
         </div>
 
         {/* ===== REPLY ===== */}
-        {!readOnly && <div className="bg-white">
+        {canUserSendMessages && (
+        <div
+          className={`bg-white ${isDraggingAttachments ? "ring-2 ring-inset ring-cyan-500" : ""}`}
+          onDragEnter={handleAttachmentDragEnter}
+          onDragLeave={handleAttachmentDragLeave}
+          onDragOver={(event) => {
+            if (!isFileDrag(event.dataTransfer)) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+          }}
+          onDrop={handleAttachmentDrop}
+        >
           <div className="flex items-center justify-center px-4 py-2">
             <div className="flex items-center gap-2">
               <button
@@ -2069,7 +2166,8 @@ function Conversation({ id, user }) {
               />
             </div>
           )}
-        </div>}
+        </div>
+        )}
 
         {/* ===== POPUPS ===== */}
         {showCloseDialog && (

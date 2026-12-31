@@ -218,6 +218,7 @@ export default function CreateAccount() {
             </div>
 
             <form
+              method="post"
               className="space-y-6"
               onSubmit={handleSubmit}
               onChange={() => setHasUnsavedChanges(true)}
@@ -353,6 +354,7 @@ export default function CreateAccount() {
                   btnType="submit"
                   btnText="Create Account"
                   color="green"
+                  disabled={!user}
                 />
                 <Button
                   btnType="button"

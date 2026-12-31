@@ -12,22 +12,23 @@ import {
   FaInbox,
   FaBars,
   FaSignOutAlt,
+  FaChild,
+  FaUserPlus,
 } from "react-icons/fa";
-import { doc, getDoc } from "firebase/firestore";
 
-import { auth, db } from "../../app/firebaseConfig";
+import { auth } from "../../app/firebaseConfig";
 import { useUser } from "../../contexts/UserContext";
 import { useNavigation } from "../../contexts/NavigationContext";
 import { logButtonEvent } from "../../app/utils/analytics";
 
 export default function NavBar() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(null);
 
   const router = useRouter();
   const pathname = usePathname();
   const { userType } = useUser();
   const { setIsNavigating } = useNavigation();
+  const isAdmin = userType === "admin";
 
   const containerRef = useRef(null);
 
@@ -43,20 +44,6 @@ export default function NavBar() {
     return () => {
       document.removeEventListener("pointerdown", handleOutside);
     };
-  }, []);
-
-  useEffect(() => {
-    const grabUser = async () => {
-      if (!auth.currentUser) return;
-
-      const userRef = doc(db, "users", auth.currentUser.uid);
-      const userSnapshot = await getDoc(userRef);
-      const userData = userSnapshot.data();
-
-      setIsAdmin(userData?.user_type === "admin");
-    };
-
-    grabUser();
   }, []);
 
   if (userType === null) return null;
@@ -91,7 +78,7 @@ export default function NavBar() {
   };
 
   const navLinks = [
-    { href: "/profile", icon: <FaUserAlt />, label: "Profile" },
+    { href: "/profile", icon: <FaUserAlt />, label: "My Profile" },
     userType !== "child" && {
       href: "/discovery",
       icon: <FaCompass />,
@@ -99,12 +86,23 @@ export default function NavBar() {
     },
     { href: "/about", icon: <FaInfo />, label: "About" },
     { href: "/contact", icon: <FaEnvelopeOpenText />, label: "Contact" },
-    ...(isAdmin
+    ...(userType === "admin"
       ? [
           {
             href: "/admin",
             icon: <FaUserAlt className="h-4 w-4" />,
             label: "Admin",
+          },
+          {
+            href: "/create-child-profile",
+            icon: <FaChild />,
+            label: "New child",
+          },
+          {
+            href: `https://console.firebase.google.com/project/${auth.app.options.projectId}/authentication/users`,
+            icon: <FaUserPlus />,
+            label: "New international buddy",
+            external: true,
           },
         ]
       : []),
@@ -118,13 +116,19 @@ export default function NavBar() {
     >
       <button
         onClick={() => {
-          logButtonEvent("inbox", "bottom-nav-bar");
-          handleNavigation("/inbox");
+          logButtonEvent(isAdmin ? "Admin" : "inbox", "bottom-nav-bar");
+          handleNavigation(isAdmin ? "/admin" : "/inbox");
         }}
         className="flex flex-col items-center hover:bg-blue-400/40 rounded-xl p-2 transition"
       >
-        <FaInbox className="h-4 w-4" />
-        <span className="text-sm">Inbox</span>
+        {isAdmin ? (
+          <FaUserAlt className="h-4 w-4" />
+        ) : (
+          <FaInbox className="h-4 w-4" />
+        )}
+        <span className="text-sm">
+          {isAdmin ? "Admin" : "Inbox"}
+        </span>
       </button>
 
       {userType !== "child" && (
@@ -157,7 +161,21 @@ export default function NavBar() {
             className="absolute bottom-full right-0 mb-3 w-48 bg-blue-200 rounded-xl shadow-lg p-2"
             onClick={(e) => e.stopPropagation()}
           >
-            {navLinks.map((link) => (
+            {navLinks.map((link) => link.external ? (
+              <a
+                key={link.label}
+                role="menuitem"
+                href={link.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`${link.label} (opens in a new tab)`}
+                onClick={() => setIsMenuOpen(false)}
+                className="flex items-center gap-2 p-2 hover:bg-blue-400/50 rounded-lg w-full"
+              >
+                {link.icon}
+                <span className="text-sm">{link.label}</span>
+              </a>
+            ) : (
               <button
                 key={link.label || link.href}
                 role="menuitem"
