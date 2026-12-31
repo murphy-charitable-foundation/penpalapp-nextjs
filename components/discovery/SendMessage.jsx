@@ -26,11 +26,6 @@ export default function SendMessage({ kid }) {
           if (docSnap.exists()) {
             setUserRef(docRef);
           }
-        } else {
-          logError(new Error("No user logged in"), {
-            description: "Attempted to fetch user data without a logged-in user.",
-          });
-          router.push("/login");
         }
       } catch (error) {
         logError(error, {
@@ -40,7 +35,7 @@ export default function SendMessage({ kid }) {
     };
 
     fetchUserData();
-  }, [router]);
+  }, []);
 
   const handleClick = async () => {
     logButtonEvent("send message button clicked", "/discovery");

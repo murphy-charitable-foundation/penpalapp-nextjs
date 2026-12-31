@@ -16,7 +16,7 @@ import {
 } from "firebase/firestore";
 import { getAuth, onAuthStateChanged } from "firebase/auth";
 import { useUser } from "../../../contexts/UserContext";
-import { conversationAccess, conversationIdFromPath, withConversation } from "../../utils/conversationNavigation";
+import { authPathForCurrentPage, conversationAccess, conversationIdFromPath } from "../../utils/authNavigation";
 import {
   fetchRecipients,
   fetchDraft,
@@ -1031,7 +1031,7 @@ function Conversation({ id, user }) {
     );
 
     if (shouldLogin) {
-      router.push(withConversation("/login", id));
+      router.replace(authPathForCurrentPage());
     }
   };
 
@@ -1279,7 +1279,6 @@ function Conversation({ id, user }) {
 
   useEffect(() => {
     const auth = getAuth();
-    let redirectTimer = null;
     let disposed = false;
 
     const clearSensitiveState = () => {
@@ -1319,24 +1318,8 @@ function Conversation({ id, user }) {
       setAccess(null);
 
       if (!currentUser) {
-        if (redirectTimer) {
-          clearTimeout(redirectTimer);
-        }
-
         clearSensitiveState();
-
-        redirectTimer = setTimeout(() => {
-          if (!auth.currentUser) {
-            router.replace(withConversation("/login", id));
-          }
-        }, 400);
-
         return;
-      }
-
-      if (redirectTimer) {
-        clearTimeout(redirectTimer);
-        redirectTimer = null;
       }
 
       const isCurrent = () => !disposed && auth.currentUser?.uid === currentUser.uid;
@@ -1516,12 +1499,8 @@ function Conversation({ id, user }) {
     return () => {
       disposed = true;
       unsubscribe();
-
-      if (redirectTimer) {
-        clearTimeout(redirectTimer);
-      }
     };
-  }, [clearPendingAttachments, id, router, setDraft, setEditingMessageId]);
+  }, [clearPendingAttachments, id, setDraft, setEditingMessageId]);
 
   useEffect(() => {
     return () => {
@@ -1554,7 +1533,7 @@ function Conversation({ id, user }) {
           { text: "Open inbox", onClick: openInbox, variant: "secondary" },
           failed
             ? { text: "Try again", onClick: () => window.location.reload() }
-            : { text: "Choose account", onClick: () => router.replace(withConversation("/choose-account", id)) },
+            : { text: "Choose account", onClick: () => router.replace(authPathForCurrentPage("/choose-account")) },
         ]}
       />
     );

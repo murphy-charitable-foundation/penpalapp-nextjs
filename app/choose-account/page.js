@@ -4,7 +4,7 @@
 
 import { useEffect, useState, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { signedInPath, withConversation } from "../utils/conversationNavigation";
+import { getReturnTo, signedInPath, withReturnTo } from "../utils/authNavigation";
 import { signInWithEmailAndPassword } from "firebase/auth";
 import { db, auth } from "../firebaseConfig";
 import { doc, getDoc } from "firebase/firestore";
@@ -30,7 +30,7 @@ export default function ChooseAccountPage() {
   const [passwordInput, setPasswordInput] = useState("");
 
   const router = useRouter();
-  const conversationId = useSearchParams().get("conversation");
+  const returnTo = getReturnTo(useSearchParams());
 
   const {
     cachedUserLogins,
@@ -50,9 +50,9 @@ export default function ChooseAccountPage() {
     if (users.length === 0) {
       if (hasRedirected.current) return;
       hasRedirected.current = true;
-      router.replace(withConversation("/login", conversationId));
+      router.replace(withReturnTo("/login", returnTo));
     }
-  }, [hydrated, users.length, router, conversationId]);
+  }, [hydrated, users.length, router, returnTo]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -79,7 +79,7 @@ export default function ChooseAccountPage() {
 
         logInEvent("success", userSnap.data().user_type);
 
-        router.push(signedInPath(userSnap.data().user_type, conversationId));
+        router.replace(signedInPath(userSnap.data().user_type, returnTo));
       } else {
 
         logInEvent("success", "new_user");
@@ -220,7 +220,7 @@ export default function ChooseAccountPage() {
 
           <button
             type="button"
-            onClick={() => router.push(withConversation("/login?force=1", conversationId))}
+            onClick={() => router.push(withReturnTo("/login?force=1", returnTo))}
             className="bg-white rounded-lg p-4 shadow-md border border-gray-200 flex flex-col items-center hover:shadow-lg transition focus:outline-none focus:ring-2 focus:ring-dark-green focus:ring-offset-2 w-full"
           >
             <div className="h-20 w-20 rounded-full border-2 border-dashed border-gray-300 bg-gray-50 flex items-center justify-center">
@@ -243,7 +243,7 @@ export default function ChooseAccountPage() {
           <div className="flex flex-col items-center gap-3">
             <button
               type="button"
-              onClick={() => router.push(withConversation("/reset-password", conversationId))}
+              onClick={() => router.push(withReturnTo("/reset-password", returnTo))}
               className="text-sm text-blue-600 hover:text-blue-500 underline"
             >
               Forgot password?

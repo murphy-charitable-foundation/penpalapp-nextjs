@@ -6,7 +6,7 @@ import { db, auth } from "../firebaseConfig";
 import { doc, getDoc } from "firebase/firestore";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { signedInPath, withConversation } from "../utils/conversationNavigation";
+import { getReturnTo, signedInPath, withReturnTo } from "../utils/authNavigation";
 
 import Button from "../../components/general/Button";
 import Input from "../../components/general/Input";
@@ -29,7 +29,7 @@ export default function Login() {
 
   const router = useRouter();
   const searchParams = useSearchParams();
-  const conversationId = searchParams.get("conversation");
+  const returnTo = getReturnTo(searchParams);
   const forceLogin = Boolean(searchParams.get("force"));
   const {
     hydrated,
@@ -60,10 +60,10 @@ export default function Login() {
     if (!hydrated || hasRedirected.current || forceLogin) return;
     if (cachedUserLogins?.length > 0) {
       hasRedirected.current = true;
-      router.replace(withConversation("/choose-account", conversationId));
+      router.replace(withReturnTo("/choose-account", returnTo));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hydrated, forceLogin, conversationId]);
+  }, [hydrated, forceLogin, returnTo]);
 
   const startNavigationSpinner = () => {
     window.dispatchEvent(new Event("app:navigation-start"));
@@ -108,7 +108,7 @@ export default function Login() {
 
         logInEvent("success", data.user_type);
 
-        router.push(signedInPath(data.user_type, conversationId));
+        router.replace(signedInPath(data.user_type, returnTo));
       } else {
 
         logInEvent("success", "new_user");
@@ -147,7 +147,7 @@ export default function Login() {
   const handleForgotPassword = () => {
     startNavigationSpinner();
     clearAllCachedUserLogins();
-    router.push(withConversation("/reset-password", conversationId));
+    router.push(withReturnTo("/reset-password", returnTo));
   };
 
   if (loading || isNavigating) {

@@ -6,6 +6,7 @@ import { doc, updateDoc } from "firebase/firestore";
 import { getAuth } from "firebase/auth";
 import { db } from "../firebaseConfig";
 import { useUser } from "../../contexts/UserContext";
+import { authPathForCurrentPage } from "../utils/authNavigation";
 
 import { PageContainer } from "../../components/general/PageContainer";
 import { PageHeader } from "../../components/general/PageHeader";
@@ -58,24 +59,20 @@ export default function CreateChildProfile() {
   const { userType, loading: userLoading } = useUser();
   usePageAnalytics("/create-child-profile");
 
-  // Check if user is admin
+  const accessDenied = !userLoading && userType && userType !== "admin";
   useEffect(() => {
-    if (!userLoading && userType && userType !== "admin") {
-      setDialogTitle("Access Denied");
-      setDialogMessage("You do not have authorization to access this page. Only admins can create child profiles.");
-      setIsDialogOpen(true);
+    if (accessDenied) {
       logError(new Error("Unauthorized access attempt to create child profile"), {
         description: "User attempted to access create child profile page without admin privileges.",
       });
       
-      // Redirect to login after dialog closes
       const timer = setTimeout(() => {
-        router.push("/login");
+        router.replace(authPathForCurrentPage());
       }, 2000);
       
       return () => clearTimeout(timer);
     }
-  }, [userType, userLoading, router]);
+  }, [accessDenied, router]);
 
   useEffect(() => {
     return () => {
@@ -303,6 +300,18 @@ const handleSubmit = async (e) => {
       setIsSubmitting(false);
     }
   };
+
+  if (userLoading || !userType) return <LoadingSpinner />;
+  if (accessDenied) {
+    return (
+      <Dialog
+        isOpen
+        title="Access Denied"
+        content="Only admins can create child profiles. Please sign in with an admin account."
+        onClose={() => router.replace(authPathForCurrentPage())}
+      />
+    );
+  }
 
   return (
     <PageBackground className="bg-gray-100 h-screen overflow-hidden flex flex-col">

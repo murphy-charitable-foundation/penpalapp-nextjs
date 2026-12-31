@@ -3,7 +3,7 @@
 import { auth } from "../firebaseConfig";
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { withConversation } from "../utils/conversationNavigation";
+import { getReturnTo, withReturnTo } from "../utils/authNavigation";
 import { sendPasswordResetEmail } from "firebase/auth";
 import Button from "../../components/general/Button";
 import Input from "../../components/general/Input";
@@ -20,7 +20,7 @@ export default function ResetPassword() {
   const [errors, setErrors] = useState({});
 
   const router = useRouter();
-  const conversationId = useSearchParams().get("conversation");
+  const returnTo = getReturnTo(useSearchParams());
   usePageAnalytics("/reset-password");
 
   function resetPassword() {
@@ -46,7 +46,7 @@ export default function ResetPassword() {
 
   function closeModal() {
     setShowModal(false);
-    router.push(withConversation("/login", conversationId));
+    router.push(withReturnTo("/login", returnTo));
   }
 
   const modalContent = (

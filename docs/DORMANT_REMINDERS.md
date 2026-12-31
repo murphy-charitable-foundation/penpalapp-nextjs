@@ -26,8 +26,10 @@ batches still contribute category-only analytics events.
 ## Email links
 
 Member and administrator reminders link to `/conversation/<id>` in both HTML
-and plain text. Sign-in and saved-account selection preserve the conversation
-ID. Ordinary admin sign-in without a conversation still opens `/admin`.
+and plain text. Like other protected pages, the conversation survives sign-in,
+account selection and password reset through the `returnTo` parameter.
+The app only accepts known internal page routes and still checks permissions.
+Ordinary admin sign-in without a destination opens `/admin`.
 
 Participants use the normal conversation view. An administrator opening
 another active conversation gets a read-only view of approved, pending and
