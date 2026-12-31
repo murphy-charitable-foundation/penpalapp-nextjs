@@ -1,5 +1,5 @@
 "use client";
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { useRouter, usePathname } from 'next/navigation';
@@ -8,6 +8,7 @@ import { getUserPfp } from '../app/utils/avatarUtils';
 import { setAnalyticsUserType } from '../app/utils/analytics';
 import LoadingSpinner from '../components/loading/LoadingSpinner';
 import { PUBLIC_PATHS } from "../app/utils/publicPaths";
+import { authPathForCurrentPage } from "../app/utils/authNavigation";
 
 const UserContext = createContext();
 
@@ -21,9 +22,12 @@ export function UserProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const router = useRouter();
   const pathname = usePathname();
+  const wasSignedIn = useRef(false);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (authUser) => {
+      const signedOut = wasSignedIn.current && !authUser;
+      wasSignedIn.current = Boolean(authUser);
       if (authUser) {
         setUser(authUser);
 
@@ -75,7 +79,8 @@ export function UserProvider({ children }) {
         setAnalyticsUserType(null);
 
         if (!PUBLIC_PATHS.includes(pathname)) {
-          router.push('/login');
+          // A logout should not send the next account back to the previous user's page.
+          router.replace(signedOut ? "/choose-account" : authPathForCurrentPage());
         }
         setLoading(false);
       }
@@ -94,7 +99,7 @@ export function UserProvider({ children }) {
     loading
   };
 
-  if (loading && !PUBLIC_PATHS.includes(pathname)) {
+  if ((loading || !user) && !PUBLIC_PATHS.includes(pathname)) {
     return <LoadingSpinner />;
   }
 

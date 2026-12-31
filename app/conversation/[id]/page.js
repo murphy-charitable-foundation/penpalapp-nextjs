@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, useEffect, useLayoutEffect, useRef, useCallback, use } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { db } from "../../firebaseConfig";
 import {
   collection,
   doc,
   getDoc,
+  serverTimestamp,
   updateDoc,
   setDoc,
   query,
@@ -15,6 +16,7 @@ import {
 } from "firebase/firestore";
 import { getAuth, onAuthStateChanged } from "firebase/auth";
 import { useUser } from "../../../contexts/UserContext";
+import { authPathForCurrentPage, conversationAccess, conversationIdFromPath } from "../../utils/authNavigation";
 import {
   fetchRecipients,
   fetchDraft,
@@ -48,7 +50,7 @@ import ConfirmReportPopup from "../../../components/general/message/ConfirmRepor
 import MessageAttachments, {
   AttachmentViewer,
 } from "../../../components/general/message/MessageAttachments";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import MessagesSkeleton from "../../../components/loading/MessagesSkeleton";
 import Image from "next/image";
 import Dialog from "../../../components/general/Dialog";
@@ -75,8 +77,14 @@ const getMessageContentForSave = (content) => (content ?? "").trim();
 
 const isAttachmentProcessing = ({ status }) => status !== "done" && status !== "error";
 
-export default function Page(props) {
-  const { id } = use(props.params);
+const reviewStatuses = {
+  approved: "Approved",
+  pending_review: "Pending review",
+  rejected: "Rejected",
+};
+
+export default function Page() {
+  const id = conversationIdFromPath(usePathname());
   const { user, userType } = useUser();
   usePageAnalytics("/conversation/[id]");
   return (
@@ -90,7 +98,7 @@ export default function Page(props) {
 }
 
 function Conversation({ id, user, userType }) {
-  const canUserSendMessages =
+  const canComposeByRole =
     !!user?.uid &&
     !!userType &&
     userType !== "admin" &&
@@ -144,6 +152,9 @@ function Conversation({ id, user, userType }) {
   const [messagesRef, setMessagesRef] = useState(null);
 
   const [isLoading, setIsLoading] = useState(true);
+  const [access, setAccess] = useState(null);
+  const readOnly = access === "review";
+  const canUserSendMessages = access === "member" && canComposeByRole;
   const [isSending, setIsSending] = useState(false);
   const [showCloseDialog, setShowCloseDialog] = useState(false);
   const [selectedMessageIds, setSelectedMessageIds] = useState([]);
@@ -585,7 +596,7 @@ function Conversation({ id, user, userType }) {
     const att = pendingAttachmentsRef.current.find(
       (item) => item.clientKey === attachmentToDelete?.clientKey,
     );
-    if (!att) {
+    if (!att || isSending) {
       setAttachmentToDelete(null);
       setShowAttachmentDeleteDialog(false);
       return;
@@ -594,31 +605,47 @@ function Conversation({ id, user, userType }) {
     const deleteFromDraft = !editingMessageId && att.status === "done";
     const deletingDraftFileNames = deletingDraftAttachmentFileNamesRef.current;
     if (deleteFromDraft) deletingDraftFileNames.add(att.fileName);
-    removeAttachment(att.clientKey);
 
     try {
-      if (editingMessageId) {
-        if (att.status === "done") {
+      if (!deleteFromDraft) {
+        // Cancel unfinished uploads locally. Edits delete stored files on save.
+        removeAttachment(att.clientKey);
+        if (editingMessageId && att.status === "done") {
           setQueuedAttachmentDeletes((current) => [...current, att.fileName]);
         }
-        const hasContent = Boolean(messageContent.trim());
-        setHasDraftContent(hasContent || pendingAttachmentsRef.current.length > 0);
-      } else {
-        const savedDraft = await saveDraft(messageContent);
-        const draftMessageId = savedDraft?.id || draft?.id;
-
-        if (deleteFromDraft && draftMessageId) {
-          await deleteMessageAttachment({
-            conversationId: id,
-            messageId: draftMessageId,
-            fileName: att.fileName,
-          });
-        }
+        const hasContent =
+          Boolean(messageContent.trim()) || pendingAttachmentsRef.current.length > 0;
+        setHasDraftContent(hasContent);
+        if (!hasContent && !editingMessageId) setIsEditing(false);
+        return;
       }
+
+      // Leave the file in the composer and Storage until Firestore confirms
+      // the change to this specific draft. Other uploads may finish in the queue.
+      const draftId = draftRef.current?.id;
+      if (!draftId) return;
+      const savedDraft = await saveDraft(
+        messageContent,
+        () => pendingAttachmentsRef.current.filter(
+          (item) => item.clientKey !== att.clientKey,
+        ),
+        draftId,
+      );
+      if (savedDraft?.id !== draftId || draftRef.current?.id !== draftId) return;
+
+      removeAttachment(att.clientKey);
+      await deleteMessageAttachment({
+        conversationId: id,
+        messageId: draftId,
+        fileName: att.fileName,
+      });
     } catch (error) {
       logError(error, {
         description: "Error during attachment deletion",
       });
+      if (error?.code === "storage/unauthorized") {
+        alert("The attachment was removed from the draft, but permission to delete the stored file was denied.");
+      }
     } finally {
       if (deleteFromDraft) deletingDraftFileNames.delete(att.fileName);
       setAttachmentToDelete(null);
@@ -676,20 +703,21 @@ function Conversation({ id, user, userType }) {
       const trimmedContent = getMessageContentForSave(content);
       const currentTime = new Date();
 
-      const baseDraftData = {
+      const draftData = {
         sent_by: messageUserRef,
         content: trimmedContent,
         status: "draft",
-        drafted_at: currentTime,
+        drafted_at: serverTimestamp(),
         unread: true,
         attachments: attachmentFileNamesToSave(draftAttachments),
       };
+      // The composer expects a Date. Only Firestore receives the server timestamp.
+      const localDraft = (id) => ({ ...draftData, id, drafted_at: currentTime });
 
       try {
         let existingDraft = targetDraftId
           ? { id: targetDraftId }
           : draftRef.current;
-        let savedDraft = null;
 
         if (!existingDraft?.id) {
           existingDraft = await fetchDraft(id, messageUserRef, false);
@@ -699,28 +727,16 @@ function Conversation({ id, user, userType }) {
           }
         }
 
+        const draftDocRef = existingDraft?.id
+          ? doc(messagesRef, existingDraft.id)
+          : doc(messagesRef);
         if (existingDraft?.id) {
-          const draftDocRef = doc(messagesRef, existingDraft.id);
-
-          const updateData = {
-            ...baseDraftData,
-            drafted_at: currentTime,
-          };
-
-          await updateDoc(draftDocRef, updateData);
-          setDraft({ ...updateData, id: existingDraft.id });
-          savedDraft = { ...updateData, id: existingDraft.id };
+          await updateDoc(draftDocRef, draftData);
         } else {
-          const newDraftRef = doc(messagesRef);
-          const newDraftData = {
-            ...baseDraftData,
-            drafted_at: currentTime,
-          };
-
-          await setDoc(newDraftRef, newDraftData);
-          setDraft({ ...newDraftData, id: newDraftRef.id });
-          savedDraft = { ...newDraftData, id: newDraftRef.id };
+          await setDoc(draftDocRef, draftData);
         }
+        const savedDraft = localDraft(draftDocRef.id);
+        setDraft(savedDraft);
 
         const hasContent = Boolean(trimmedContent);
         const hasAnyLocalAttachments = draftAttachments.length > 0;
@@ -749,13 +765,9 @@ function Conversation({ id, user, userType }) {
               const newDraftRef = targetDraftId
                 ? doc(messagesRef, targetDraftId)
                 : doc(messagesRef);
-              const newDraftData = {
-                ...baseDraftData,
-                drafted_at: currentTime,
-              };
-
-              await setDoc(newDraftRef, newDraftData);
-              setDraft({ ...newDraftData, id: newDraftRef.id });
+              await setDoc(newDraftRef, draftData);
+              const savedDraft = localDraft(newDraftRef.id);
+              setDraft(savedDraft);
               const hasContent = Boolean(trimmedContent);
               const hasAnyLocalAttachments = draftAttachments.length > 0;
               setHasDraftContent(hasContent || hasAnyLocalAttachments);
@@ -764,7 +776,7 @@ function Conversation({ id, user, userType }) {
                 setIsEditing(false);
               }
 
-              return { ...newDraftData, id: newDraftRef.id };
+              return savedDraft;
             } catch (retryError) {
               logError(retryError, {
                 description: "Retry Error:",
@@ -902,7 +914,7 @@ function Conversation({ id, user, userType }) {
       const updateData = {
         content: nextContent,
         attachments: updatedAttachmentFileNames,
-        created_at: currentTime,
+        created_at: serverTimestamp(),
       };
 
       await updateDoc(messageRef, updateData);
@@ -1034,7 +1046,7 @@ function Conversation({ id, user, userType }) {
         sent_by: messageUserRef,
         content: trimmedContent,
         status: "pending_review",
-        created_at: currentTime,
+        created_at: serverTimestamp(),
         unread: true,
       };
 
@@ -1063,6 +1075,7 @@ function Conversation({ id, user, userType }) {
 
       const messageWithId = {
         ...messageDataWithAttachments,
+        created_at: currentTime,
         id: messageRef.id,
         sent_by: { id: user.uid },
       };
@@ -1093,7 +1106,7 @@ function Conversation({ id, user, userType }) {
     );
 
     if (shouldLogin) {
-      router.push("/login");
+      router.replace(authPathForCurrentPage());
     }
   };
 
@@ -1345,7 +1358,7 @@ function Conversation({ id, user, userType }) {
 
   useEffect(() => {
     const auth = getAuth();
-    let redirectTimer = null;
+    let disposed = false;
 
     const clearSensitiveState = () => {
       setUserRef(null);
@@ -1381,45 +1394,35 @@ function Conversation({ id, user, userType }) {
 
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       setIsLoading(true);
+      setAccess(null);
 
       if (!currentUser) {
-        if (redirectTimer) {
-          clearTimeout(redirectTimer);
-        }
-
         clearSensitiveState();
-
-        redirectTimer = setTimeout(() => {
-          if (!auth.currentUser) {
-            router.replace("/login");
-          }
-        }, 400);
-
         return;
       }
 
-      if (redirectTimer) {
-        clearTimeout(redirectTimer);
-        redirectTimer = null;
-      }
-
+      const isCurrent = () => !disposed && auth.currentUser?.uid === currentUser.uid;
       const initializeData = async () => {
         try {
+          if (!id) return;
           const conversationRef = doc(db, "conversations", id);
           const conversationDoc = await getDoc(conversationRef);
-
-          if (!conversationDoc.exists()) {
-            logError(new Error("Conversation does not exist"), {
-              description: `Conversation does not exist: ${id}`,
-            });
-            return;
-          }
+          if (!isCurrent()) return;
+          if (!conversationDoc.exists()) return;
 
           const userDocRef = doc(db, "users", currentUser.uid);
-          setUserRef(userDocRef);
-
           const userDoc = await getDoc(userDocRef);
-          if (userDoc.exists()) {
+          if (!isCurrent()) return;
+          // Require a fresh role for access outside the user's own conversations.
+          const mode = conversationAccess(
+            conversationDoc.data(),
+            currentUser.uid,
+            userDoc.metadata?.fromCache ? null : userDoc.data()?.user_type,
+          );
+          if (!mode) return;
+          const reviewing = mode === "review";
+          if (!reviewing) setUserRef(userDocRef);
+          if (!reviewing && userDoc.exists()) {
             const userData = userDoc.data();
 
             if (userData.location) {
@@ -1438,6 +1441,7 @@ function Conversation({ id, user, userType }) {
           }
 
           const fetchedRecipients = await fetchRecipients(id);
+          if (!isCurrent()) return;
           setRecipients(fetchedRecipients || []);
 
           if (fetchedRecipients?.length > 0) {
@@ -1446,9 +1450,11 @@ function Conversation({ id, user, userType }) {
           }
 
           const lRef = collection(conversationRef, "messages");
-          setMessagesRef(lRef);
+          if (!reviewing) setMessagesRef(lRef);
 
-          const draftData = await fetchDraft(id, userDocRef, false);
+          const draftData = !reviewing && canComposeByRole
+            ? await fetchDraft(id, userDocRef, false)
+            : null;
 
           if (draftData && draftData.status === "draft") {
             const restoredAttachments = await restoreAttachmentQueue({
@@ -1483,25 +1489,16 @@ function Conversation({ id, user, userType }) {
             setHasDraftContent(false);
           }
 
-          if (fetchedRecipients?.length > 0) {
-            const userRefDoc = doc(db, "users", currentUser.uid);
-
-            const myMessagesQuery = query(
-              lRef,
-              where("sent_by", "==", userRefDoc),
-              orderBy("created_at", "asc")
-            );
-
-            const sentMessagesQuery = query(
-              lRef,
-              where("status", "==", "approved"),
-              orderBy("created_at", "asc")
-            );
-
-            const [mySnap, sentSnap] = await Promise.all([
-              getDocs(myMessagesQuery),
-              getDocs(sentMessagesQuery),
-            ]);
+          if (reviewing || fetchedRecipients?.length > 0) {
+            const statusFilter = reviewing
+              ? where("status", "in", Object.keys(reviewStatuses))
+              : where("status", "==", "approved");
+            const queries = [query(lRef, statusFilter, orderBy("created_at", "asc"))];
+            if (!reviewing) {
+              queries.unshift(query(lRef, where("sent_by", "==", userDocRef), orderBy("created_at", "asc")));
+            }
+            const snapshots = await Promise.all(queries.map((q) => getDocs(q)));
+            if (!isCurrent()) return;
 
             const all = [];
 
@@ -1528,8 +1525,7 @@ function Conversation({ id, user, userType }) {
               });
             };
 
-            pushDocs(mySnap);
-            pushDocs(sentSnap);
+            snapshots.forEach(pushDocs);
 
             const unique = Array.from(
               new Map(all.map((m) => [m.id, m])).values()
@@ -1550,7 +1546,7 @@ function Conversation({ id, user, userType }) {
                     message.senderLocation = recipient.location || "";
                   }
 
-                  if (message?.unread) {
+                  if (!reviewing && message?.unread) {
                     await updateDoc(doc(lRef, message.id), {
                       unread: false,
                     });
@@ -1565,13 +1561,16 @@ function Conversation({ id, user, userType }) {
           } else {
             setAllMessages([]);
           }
+          if (isCurrent()) setAccess(mode);
         } catch (error) {
-          logError(error, {
-            description: "INITIALIZATION ERROR:",
-          });
+          if (!isCurrent() || error.code === "permission-denied") return;
+          setAccess("error");
+          logError(error, { description: "Failed to load conversation" });
         } finally {
-          setIsLoading(false);
-          setIsSendButtonDisabled(false);
+          if (isCurrent()) {
+            setIsLoading(false);
+            setIsSendButtonDisabled(false);
+          }
         }
       };
 
@@ -1579,13 +1578,10 @@ function Conversation({ id, user, userType }) {
     });
 
     return () => {
+      disposed = true;
       unsubscribe();
-
-      if (redirectTimer) {
-        clearTimeout(redirectTimer);
-      }
     };
-  }, [clearPendingAttachments, id, router, setDraft, setEditingMessageId]);
+  }, [canComposeByRole, clearPendingAttachments, id, setDraft, setEditingMessageId]);
 
   useEffect(() => {
     return () => {
@@ -1603,6 +1599,27 @@ function Conversation({ id, user, userType }) {
     return <MessagesSkeleton />;
   }
 
+  if (!access || access === "error") {
+    const failed = access === "error";
+    const openInbox = () => router.replace("/inbox");
+    return (
+      <Dialog
+        isOpen
+        onClose={openInbox}
+        title={failed ? "Couldn’t load conversation" : "Conversation unavailable"}
+        content={failed
+          ? "Check your connection and try again."
+          : "This conversation may have been removed or shared with another account."}
+        buttons={[
+          { text: "Open inbox", onClick: openInbox, variant: "secondary" },
+          failed
+            ? { text: "Try again", onClick: () => window.location.reload() }
+            : { text: "Choose account", onClick: () => router.replace(authPathForCurrentPage("/choose-account")) },
+        ]}
+      />
+    );
+  }
+
   const selectMessage = (messageId) => {
     setSelectedMessageIds((selectedIds) =>
       selectedIds.includes(messageId)
@@ -1612,6 +1629,7 @@ function Conversation({ id, user, userType }) {
   };
 
   const truncateMessage = (message) => {
+    if (!message) return "";
     if (message.length <= 30) {
       return message;
     }
@@ -1658,42 +1676,47 @@ function Conversation({ id, user, userType }) {
         <div className="bg-blue-100 p-4 flex items-center justify-between border-b min-h-[64px]">
           <button
             disabled={draftActionDisabled || waitingForDraftUploads}
-            onClick={() => attachmentSelection.runTransition(handleCloseMessage)}
+            onClick={readOnly
+              ? () => router.push("/admin")
+              : () => attachmentSelection.runTransition(handleCloseMessage)}
             className="text-gray-700 cursor-pointer hover:text-gray-900 pl-3 disabled:opacity-50"
             title={waitingForDraftUploads ? "Waiting for attachments to save to your draft" : "Close conversation"}
           >
             X
           </button>
 
-          {/* Keep header layout stable (no mount/unmount jumps) */}
-          <div className="w-10 h-10 flex items-center justify-center">
-            {isSendButtonDisabled || isUpdatingFirebase ? (
-              <div className="w-6 h-6 flex items-center justify-center">
-                <div className="w-4 h-4 border-2 border-gray-400 border-t-blue-600 rounded-full animate-spin"></div>
-              </div>
-            ) : (
-              <button
-                onClick={() => attachmentSelection.runTransition(handleSendMessage)}
-                disabled={!isEditing || !canSendMessage()}
-                className={`p-1 ${
-                  !isEditing || !canSendMessage()
-                    ? "cursor-not-allowed opacity-50"
-                    : "hover:bg-blue-200 rounded"
-                }`}
-                style={{ visibility: isEditing ? "visible" : "hidden" }}
-              >
-                <Image
-                  src="/send-message-icon.png"
-                  alt={editingMessageId ? "Update message" : "Send message"}
-                  width={32}
-                  height={33}
-                  style={{ width: 30, height: "auto" }}
-                  className="object-contain"
-                  id="send-message"
-                />
-              </button>
-            )}
-          </div>
+          {readOnly ? (
+            <span className="text-sm font-medium text-blue-900">Admin view · Read-only</span>
+          ) : (
+            <div className="w-10 h-10 flex items-center justify-center">
+              {isSendButtonDisabled || isUpdatingFirebase ? (
+                <div className="w-6 h-6 flex items-center justify-center">
+                  <div className="w-4 h-4 border-2 border-gray-400 border-t-blue-600 rounded-full animate-spin"></div>
+                </div>
+              ) : (
+                <button
+                  onClick={() => attachmentSelection.runTransition(handleSendMessage)}
+                  disabled={!isEditing || !canSendMessage()}
+                  className={`p-1 ${
+                    !isEditing || !canSendMessage()
+                      ? "cursor-not-allowed opacity-50"
+                      : "hover:bg-blue-200 rounded"
+                  }`}
+                  style={{ visibility: isEditing ? "visible" : "hidden" }}
+                >
+                  <Image
+                    src="/send-message-icon.png"
+                    alt={editingMessageId ? "Update message" : "Send message"}
+                    width={32}
+                    height={33}
+                    style={{ width: 30, height: "auto" }}
+                    className="object-contain"
+                    id="send-message"
+                  />
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* ===== EDITING BANNER ===== */}
@@ -1767,6 +1790,9 @@ function Conversation({ id, user, userType }) {
 
         {/* ===== MESSAGES ===== */}
         <div className="flex-1 overflow-y-auto bg-gray-100">
+          {readOnly && !allMessages.length && (
+            <p className="p-6 text-center text-gray-600">No submitted messages to review.</p>
+          )}
           {allMessages.map((message, index) => {
             const messageId = message.id;
             const isSelected = selectedMessageIds.includes(messageId);
@@ -1819,6 +1845,11 @@ function Conversation({ id, user, userType }) {
                       </div>
 
                       <div className="flex flex-col items-end gap-1">
+                        {readOnly && (
+                          <span className="text-xs font-medium text-blue-900">
+                            {reviewStatuses[message.status]}
+                          </span>
+                        )}
                         <div className="text-gray-500 text-sm">
                           {formatTimestamp(message.created_at)}
                         </div>
@@ -1839,7 +1870,7 @@ function Conversation({ id, user, userType }) {
                           fileNames={message.attachments}
                         />
 
-                        <div className="flex items-center justify-end w-full">
+                        {!readOnly && <div className="flex items-center justify-end w-full">
                           {!isSenderUser && (
                             <button
                               onClick={async (e) => {
@@ -1936,7 +1967,7 @@ function Conversation({ id, user, userType }) {
                               )}
                             </>
                           )}
-                        </div>
+                        </div>}
                       </div>
                     </div>
                   )}
@@ -2180,7 +2211,7 @@ function Conversation({ id, user, userType }) {
               </p>
               <div className="flex space-x-3">
                 <button
-                  disabled={composerBusy}
+                  disabled={composerBusy || isUpdatingFirebase || isSending}
                   onClick={() => attachmentSelection.runTransition(handleConfirmDeleteAttachment)}
                   className="flex-1 bg-[#4E802A] text-white py-3 px-4 rounded-2xl"
                 >

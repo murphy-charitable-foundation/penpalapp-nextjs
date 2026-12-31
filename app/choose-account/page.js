@@ -3,7 +3,8 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { getReturnTo, signedInPath, withReturnTo } from "../utils/authNavigation";
 import { signInWithEmailAndPassword } from "firebase/auth";
 import { db, auth } from "../firebaseConfig";
 import { doc, getDoc } from "firebase/firestore";
@@ -22,13 +23,14 @@ import { usePageAnalytics } from "../useAnalytics";
 import { logInEvent, logError } from "../utils/analytics";
 
 export default function ChooseAccountPage() {
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [error, setError] = useState("");
   const [selectedUser, setSelectedUser] = useState(null);
   const [passwordInput, setPasswordInput] = useState("");
 
   const router = useRouter();
+  const returnTo = getReturnTo(useSearchParams());
 
   const {
     cachedUserLogins,
@@ -48,12 +50,9 @@ export default function ChooseAccountPage() {
     if (users.length === 0) {
       if (hasRedirected.current) return;
       hasRedirected.current = true;
-      router.replace("/login");
-      return;
+      router.replace(withReturnTo("/login", returnTo));
     }
-
-    setIsLoading(false);
-  }, [hydrated, users.length, router]);
+  }, [hydrated, users.length, router, returnTo]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -80,11 +79,7 @@ export default function ChooseAccountPage() {
 
         logInEvent("success", userSnap.data().user_type);
 
-        if (userSnap.data().user_type === "admin") {
-          router.push("/admin");
-        } else {
-          router.push("/inbox");
-        }
+        router.replace(signedInPath(userSnap.data().user_type, returnTo));
       } else {
 
         logInEvent("success", "new_user");
@@ -92,6 +87,7 @@ export default function ChooseAccountPage() {
         router.push("/create-acc");
       }
     } catch (err) {
+      setIsLoading(false);
       logError(err, { description: "Error signing in" });
 
       if (
@@ -127,7 +123,7 @@ export default function ChooseAccountPage() {
     removeCachedUserLogin(id);
   };
 
-  if (isLoading) return <LoadingSpinner />;
+  if (!hydrated || !users.length || isLoading) return <LoadingSpinner />;
 
   const modalContent =
     selectedUser?.dialogType === "signIn" ? (
@@ -224,7 +220,7 @@ export default function ChooseAccountPage() {
 
           <button
             type="button"
-            onClick={() => router.push("/login?force=1")}
+            onClick={() => router.push(withReturnTo("/login?force=1", returnTo))}
             className="bg-white rounded-lg p-4 shadow-md border border-gray-200 flex flex-col items-center hover:shadow-lg transition focus:outline-none focus:ring-2 focus:ring-dark-green focus:ring-offset-2 w-full"
           >
             <div className="h-20 w-20 rounded-full border-2 border-dashed border-gray-300 bg-gray-50 flex items-center justify-center">
@@ -247,7 +243,7 @@ export default function ChooseAccountPage() {
           <div className="flex flex-col items-center gap-3">
             <button
               type="button"
-              onClick={() => router.push("/reset-password")}
+              onClick={() => router.push(withReturnTo("/reset-password", returnTo))}
               className="text-sm text-blue-600 hover:text-blue-500 underline"
             >
               Forgot password?

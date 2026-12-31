@@ -16,10 +16,11 @@ const setAnalyticsUserType = (userType) => {
   }
 };
 
-const logDormantMessageSent = (reason, userUid) => {
+const logDormantMessageSent = (reason) => {
   if (analytics) {
     logEvent(analytics, "dormant_message_sent", {
-      dormant_conversation_reason: reason || "unknown",
+      dormant_conversation_reason:
+        reason === "user" || reason === "admin" ? reason : "unknown",
     });
   }
 };

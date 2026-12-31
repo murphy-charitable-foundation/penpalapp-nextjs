@@ -5,6 +5,7 @@ import { auth } from "../firebaseConfig";
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import { updatePassword } from "firebase/auth";
+import { authPathForCurrentPage } from "../utils/authNavigation";
 import PasswordChecklist from "react-password-checklist";
 import Dialog from "../../components/general/Dialog";
 import Button from "../../components/general/Button";
@@ -40,7 +41,7 @@ export default function ChangePassword() {
         setError(
           "For security, please sign in again before changing your password"
         );
-        router.push("/login");
+        router.replace(authPathForCurrentPage());
       } else if (error.code === "auth/weak-password") {
         setError("Please choose a stronger password");
       } else if (error.code === "auth/user-disabled") {

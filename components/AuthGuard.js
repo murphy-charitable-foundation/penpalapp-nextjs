@@ -5,6 +5,7 @@ import { auth, db } from "../app/firebaseConfig";
 import { onAuthStateChanged } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
 import { useRouter } from "next/navigation";
+import { authPathForCurrentPage } from "../app/utils/authNavigation";
 import Dialog from "./general/Dialog";
 
 export default function AuthGuard({ children }) {
@@ -53,7 +54,7 @@ export default function AuthGuard({ children }) {
         buttons={[
           {
             text: "Go to Login",
-            onClick: () => router.push("/login"),
+            onClick: () => router.replace(authPathForCurrentPage()),
           },
         ]}
       />

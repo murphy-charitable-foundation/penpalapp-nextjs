@@ -30,11 +30,6 @@ export default function SendMessage({ kid }) {
               docSnap.data().user_type !== "admin"
             );
           }
-        } else {
-          logError(new Error("No user logged in"), {
-            description: "Attempted to fetch user data without a logged-in user.",
-          });
-          router.push("/login");
         }
       } catch (error) {
         logError(error, {
@@ -44,7 +39,7 @@ export default function SendMessage({ kid }) {
     };
 
     fetchUserData();
-  }, [router]);
+  }, []);
 
   const handleClick = async () => {
     if (!userRef || !canInitiateConversation) return;
