@@ -188,12 +188,14 @@ export default function Dialog({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
+        aria-label={typeof title === "string" ? title : undefined}
         className={`relative ${sizes[width]} bg-white rounded-xl shadow-xl p-6 text-gray-800 border border-gray-200 transform transition-all z-[1002] ${containerClassName}`}>
         {showCloseButton && (
           <div className="absolute top-1 right-1 text-xl">
             <Button
               onClick={onClose}
               btnText="✕"
+              aria-label="Close"
               color="transparent"
               textColor="black"
               size="xxs"

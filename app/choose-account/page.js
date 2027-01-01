@@ -8,6 +8,8 @@ import { getReturnTo, signedInPath, withReturnTo } from "../utils/authNavigation
 import { signInWithEmailAndPassword } from "firebase/auth";
 import { db, auth } from "../firebaseConfig";
 import { doc, getDoc } from "firebase/firestore";
+import { EllipsisVertical, Share } from "lucide-react";
+import { FaAndroid, FaApple } from "react-icons/fa";
 import ProfileImage from "../../components/general/ProfileImage";
 import Button from "../../components/general/Button";
 import Input from "../../components/general/Input";
@@ -28,6 +30,8 @@ export default function ChooseAccountPage() {
   const [error, setError] = useState("");
   const [selectedUser, setSelectedUser] = useState(null);
   const [passwordInput, setPasswordInput] = useState("");
+  const [guide, setGuide] = useState(null);
+  const guideTriggerRef = useRef(null);
 
   const router = useRouter();
   const returnTo = getReturnTo(useSearchParams());
@@ -43,6 +47,25 @@ export default function ChooseAccountPage() {
   const users = cachedUserLogins ?? [];
 
   usePageAnalytics("/choose-account");
+
+  useEffect(() => {
+    const browser = window.matchMedia?.("(display-mode: browser)");
+    if (!browser) return;
+
+    // iPads requesting desktop sites can identify themselves as Macintosh.
+    const isApple = /\b(iPhone|iPad|iPod|Macintosh)\b/i.test(navigator.userAgent);
+    const updateGuide = () => {
+      const inBrowser = browser.matches && !navigator.standalone;
+      setGuide(inBrowser ? { isApple, open: false } : null);
+    };
+    updateGuide();
+    browser.addEventListener?.("change", updateGuide);
+    return () => browser.removeEventListener?.("change", updateGuide);
+  }, []);
+
+  const setGuideOpen = (open) => {
+    setGuide((current) => current && { ...current, open });
+  };
 
   useEffect(() => {
     if (!hydrated) return;
@@ -169,7 +192,7 @@ export default function ChooseAccountPage() {
 
   return (
     <PageBackground>
-      <PageContainer maxWidth="md">
+      <PageContainer className="!overflow-y-auto" inert={!!selectedUser || guide?.open}>
         <PageHeader
           title="Choose Account"
           subtitle="Select a profile to sign in"
@@ -239,18 +262,35 @@ export default function ChooseAccountPage() {
           </button>
         </div>
 
-        <div className="mt-8 text-center space-y-3">
-          <div className="flex flex-col items-center gap-3">
+        <div className="mt-8 flex flex-col items-center gap-3 px-6 pb-6 text-center">
+          <button
+            type="button"
+            onClick={() => router.push(withReturnTo("/reset-password", returnTo))}
+            className="text-sm text-blue-600 hover:text-blue-500 underline"
+          >
+            Forgot password?
+          </button>
+          {guide && (
             <button
+              ref={guideTriggerRef}
               type="button"
-              onClick={() => router.push(withReturnTo("/reset-password", returnTo))}
+              aria-haspopup="dialog"
+              onClick={() => setGuideOpen(true)}
               className="text-sm text-blue-600 hover:text-blue-500 underline"
             >
-              Forgot password?
+              Add Pen Pal to your Home Screen
             </button>
-          </div>
+          )}
         </div>
       </PageContainer>
+
+      {guide?.open && (
+        <HomeScreenGuide
+          isApple={guide.isApple}
+          triggerRef={guideTriggerRef}
+          onClose={() => setGuideOpen(false)}
+        />
+      )}
 
       <Dialog
         isOpen={!!selectedUser}
@@ -293,5 +333,79 @@ export default function ChooseAccountPage() {
         width="default"
       />
     </PageBackground>
+  );
+}
+
+function HomeScreenGuide({ isApple, onClose, triggerRef }) {
+  const headingRef = useRef(null);
+
+  useEffect(() => {
+    const trigger = triggerRef.current;
+    headingRef.current?.focus({ preventScroll: true });
+    return () => trigger?.focus({ preventScroll: true });
+  }, [triggerRef]);
+
+  return (
+    <Dialog
+      isOpen
+      onClose={onClose}
+      title="Add Pen Pal to your Home Screen"
+      width="large"
+      containerClassName="mx-4 max-h-[90dvh] overflow-y-auto overscroll-contain"
+      titleClassName="text-balance"
+      content={
+        <div className="text-left text-gray-700">
+          <h3
+            ref={headingRef}
+            tabIndex={-1}
+            className="mb-3 flex items-center gap-2 font-semibold text-gray-800 outline-none"
+          >
+            {isApple ? (
+              <><FaApple size={20} aria-hidden="true" /> iPhone or iPad</>
+            ) : (
+              <><FaAndroid size={20} className="text-primary" aria-hidden="true" /> Android</>
+            )}
+          </h3>
+          <ol className="list-decimal space-y-2 pl-6 text-sm leading-relaxed marker:font-semibold marker:text-secondary">
+            <li>
+              In <strong>{isApple ? "Safari" : "Chrome"}</strong>, open{" "}
+              <span className="break-words">penpal.murphycharity.org</span>.
+            </li>
+            {isApple ? (
+              <>
+                <li>
+                  Tap <strong>Share</strong>{" "}
+                  <Share size={16} className="inline align-text-bottom" aria-hidden="true" />{" "}
+                  in the toolbar or Safari menu.
+                </li>
+                <li>
+                  Scroll down and tap <strong>Add to Home Screen</strong>. If it’s missing,
+                  tap <strong>Edit Actions</strong> to add it.
+                </li>
+                <li>
+                  Turn on <strong>Open as Web App</strong> if shown, then tap <strong>Add</strong>.
+                </li>
+              </>
+            ) : (
+              <>
+                <li>
+                  Tap <strong>More</strong>{" "}
+                  <EllipsisVertical size={16} className="inline align-text-bottom" aria-hidden="true" />{" "}
+                  beside the address bar.
+                </li>
+                <li>
+                  Choose <strong>Install and create shortcut</strong> or <strong>Add to Home screen</strong>.
+                </li>
+                <li>
+                  Tap <strong>Install</strong> to open Pen Pal as an app. If you only see{" "}
+                  <strong>Create shortcut</strong>, tap it, then <strong>Add</strong>.
+                  This shortcut may open in Chrome.
+                </li>
+              </>
+            )}
+          </ol>
+        </div>
+      }
+    />
   );
 }

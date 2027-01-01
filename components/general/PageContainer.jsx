@@ -12,9 +12,10 @@ export function PageContainer({
   children,
   width = "compactXS",
   className = "",
+  inert = false,
 }) {
   return (
-    <div className="w-full flex justify-center px-4 sm:px-6 md:px-8 lg:px-10">
+    <div inert={inert} className="w-full flex justify-center px-4 sm:px-6 md:px-8 lg:px-10">
       <div className={`w-full ${WIDTHS[width]}`}>
         <div
           className={`
