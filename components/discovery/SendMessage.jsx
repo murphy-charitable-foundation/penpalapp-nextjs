@@ -1,56 +1,52 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { db, auth } from "../../app/firebaseConfig";
-import { doc, getDoc } from "firebase/firestore";
 import { useRouter } from "next/navigation";
+import { getDoc } from "firebase/firestore";
+import { auth } from "../../app/firebaseConfig";
 import Button from "../general/Button";
 import { createConnection } from "../../app/utils/conversationsFunctions";
 import { logError, logButtonEvent } from "../../app/utils/analytics";
+import { clearCachedDiscovery } from "../../app/utils/discoveryCache";
+import { useUser } from "../../contexts/UserContext";
 
 //This is the send message button in the kid card. It also creates the connection between the user and the kid
 export default function SendMessage({ kid }) {
   const router = useRouter();
-  const [userRef, setUserRef] = useState(null);
-  const [canInitiateConversation, setCanInitiateConversation] = useState(false);
-
-  useEffect(() => {
-    //This gets the penpal data
-    const fetchUserData = async () => {
-      //this get the current logged in user. This is used throught the code. In the future we could make one and use that through out the code
-      try {
-        if (auth.currentUser) {
-          const uid = auth.currentUser.uid;
-          const docRef = doc(db, "users", uid);
-          const docSnap = await getDoc(docRef);
-
-          if (docSnap.exists()) {
-            setUserRef(docRef);
-            setCanInitiateConversation(
-              docSnap.data().user_type !== "admin"
-            );
-          }
-        }
-      } catch (error) {
-        logError(error, {
-          description: "There has been a error fetching the logged in user",
-        });
-      }
-    };
-
-    fetchUserData();
-  }, []);
+  const { user, userType, userDocRef } = useUser();
+  const canInitiateConversation =
+    !!user?.uid &&
+    !!userDocRef &&
+    !!userType &&
+    userType !== "admin" &&
+    userType !== "Unknown Type";
 
   const handleClick = async () => {
-    if (!userRef || !canInitiateConversation) return;
+    if (!canInitiateConversation || auth.currentUser?.uid !== user.uid) return;
 
     logButtonEvent("send message button clicked", "/discovery");
-    createConnection(userRef, kid.ref).then((conversationsRef) => {
+    try {
+      const currentUserDoc = await getDoc(userDocRef);
+      if (
+        auth.currentUser?.uid !== user.uid ||
+        !currentUserDoc.exists() ||
+        currentUserDoc.metadata.fromCache ||
+        currentUserDoc.data()?.user_type === "admin"
+      ) {
+        return;
+      }
+
+      const conversationsRef = await createConnection(userDocRef, kid.ref);
+      if (auth.currentUser?.uid !== user.uid) return;
+      clearCachedDiscovery(user.uid);
       router.push("/conversation/" + conversationsRef.id);
-    });
+    } catch (error) {
+      logError(error, {
+        description: "Failed to create a connection from Discovery",
+      });
+    }
   };
 
-  if (!userRef || !canInitiateConversation) return null;
+  if (!canInitiateConversation) return null;
 
   return (
     <div>

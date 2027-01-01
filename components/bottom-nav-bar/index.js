@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { signOut } from "firebase/auth";
+import { clearCachedUser } from "@/app/utils/sessionUserCache";
 import {
   FaUserAlt,
   FaCompass,
@@ -20,6 +21,7 @@ import { auth } from "../../app/firebaseConfig";
 import { useUser } from "../../contexts/UserContext";
 import { useNavigation } from "../../contexts/NavigationContext";
 import { logButtonEvent } from "../../app/utils/analytics";
+import { PUBLIC_PATHS } from "../../app/utils/publicPaths";
 
 export default function NavBar() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -68,8 +70,11 @@ export default function NavBar() {
     setIsNavigating(true);
 
     try {
+      clearCachedUser(auth.currentUser?.uid);
       await signOut(auth);
-      router.push("/choose-profile");
+      if (PUBLIC_PATHS.includes(pathname)) {
+        router.replace("/choose-account");
+      }
     } catch (err) {
       console.error(err);
     } finally {

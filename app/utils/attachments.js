@@ -246,7 +246,6 @@ export const validateAttachmentFiles = async (files) => {
         } catch {
           return { error: "Please select a valid M4A audio file.", file };
         }
-      
         if (needsAudioType) {
           file = new File([file], file.name, {
             type: "audio/mp4",

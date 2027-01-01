@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { db } from "../firebaseConfig";
 import { useUser } from "../../contexts/UserContext";
-import { doc, getDoc } from "firebase/firestore";
+import { doc } from "firebase/firestore";
 
 import NavBar from "../../components/bottom-nav-bar";
 import ConversationList from "../../components/general/ConversationList";
@@ -13,7 +13,6 @@ import {
   fetchRecipients,
   getMessageSummary,
 } from "../utils/conversationsFunctions";
-import { getUserPfp } from "../utils/avatarUtils";
 
 import InboxSkeleton from "../../components/loading/InboxSkeleton";
 import ProfileHeader from "../../components/general/message/ProfileHeader";
@@ -26,27 +25,22 @@ import { usePageAnalytics } from "../useAnalytics";
 const toDateValue = (date) => date?.toDate?.() || date || new Date(0);
 
 export default function Home() {
-  const [userName, setUserName] = useState("");
   const [conversations, setConversations] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [, setError] = useState("");
-  const [profileImage, setProfileImage] = useState("");
-  const [userId, setUserId] = useState("");
-  const { user } = useUser();
-  
+
+  const {
+    user,
+    userData,
+    displayName,
+    profileImage,
+    loading: userLoading,
+  } = useUser();
+
+  const uid = user?.uid;
+  const hasProfile = !!userData;
+
   usePageAnalytics("/inbox");
-
-  const getUserData = async (uid) => {
-    const docRef = doc(db, "users", uid);
-    const docSnap = await getDoc(docRef);
-
-    if (docSnap.exists()) {
-      return docSnap.data();
-    }
-
-    setError("User data not found.");
-    throw new Error("No user document found.");
-  };
 
   const getConversations = useCallback(async (uid) => {
     try {
@@ -98,46 +92,60 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    let active = true;
+
     const fetchData = async () => {
-      if (!user) return;
+      if (userLoading || !uid) {
+        setIsLoading(true);
+        return;
+      }
+
+      if (!hasProfile) {
+        setIsLoading(false);
+        return;
+      }
 
       setIsLoading(true);
 
       try {
-        const uid = user.uid;
-        setUserId(uid);
-
-        const userData = await getUserData(uid);
-
-        setUserName(userData.first_name || "Unknown User");
-
-        try {
-          const downloaded = await getUserPfp(uid);
-          setProfileImage(downloaded || "");
-        } catch (error) {
-          logError(error, {
-            description: "Failed to load profile image",
-          });
-          setProfileImage("");
-        }
-
         const userConversations = await getConversations(uid);
-        setConversations(userConversations);
+
+        if (active) {
+          setConversations(userConversations);
+        }
       } catch (err) {
-        logError(err, {
-          description: "Error loading user data and conversations",
-        });
-        setError("Failed to load data.");
+        if (active) {
+          logError(err, {
+            description: "Error loading conversations",
+          });
+          setError("Failed to load data.");
+        }
       } finally {
-        setIsLoading(false);
+        if (active) {
+          setIsLoading(false);
+        }
       }
     };
 
     fetchData();
-  }, [user, getConversations]);
 
-  if (isLoading) {
+    return () => {
+      active = false;
+    };
+  }, [uid, hasProfile, userLoading, getConversations]);
+
+  if (userLoading || isLoading) {
     return <InboxSkeleton />;
+  }
+
+  if (uid && !hasProfile) {
+    return (
+      <div className="flex h-screen items-center justify-center">
+        <p role="alert">
+          Unable to load your profile. Please refresh the page and try again.
+        </p>
+      </div>
+    );
   }
 
   return (
@@ -154,9 +162,9 @@ export default function Home() {
             onClick={() => logButtonEvent("Open profile", "/inbox")}
           >
             <ProfileHeader
-              userName={userName}
+              userName={displayName || "Unknown User"}
               profileImage={profileImage}
-              id={userId}
+              id={uid}
               showCountry={false}
             />
           </div>

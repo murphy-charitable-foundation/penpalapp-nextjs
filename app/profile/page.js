@@ -3,12 +3,12 @@
 import { useEffect, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
-import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { doc, getDoc, setDoc } from "firebase/firestore";
 import { db } from "../firebaseConfig";
 import { useUser } from "../../contexts/UserContext";
 import { PageBackground } from "../../components/general/PageBackground";
 import AvatarUploadModal from "../../components/general/AvatarUploadModal";
-import { getUserPfp, uploadProfilePicture } from "../utils/avatarUtils";
+import { uploadProfilePicture } from "../utils/avatarUtils";
 
 import Button from "../../components/general/Button";
 import Input from "../../components/general/Input";
@@ -24,6 +24,7 @@ import { usePageAnalytics } from "../useAnalytics";
 import { logButtonEvent, logError } from "../utils/analytics";
 import { useCachedUserLogins } from "../contexts/CachedUserLoginContext";
 import { refreshCachedUserPhoto } from "../utils/refreshCachedUserPhoto";
+import { clearCachedUser } from "../utils/sessionUserCache";
 
 /* ❗ If you add new fields to the user profile, update this file as well as the view profile page, pages/createChild API, and create-child-profile page */
 
@@ -46,6 +47,10 @@ export default function EditProfile() {
   const [isPhotoUploading, setIsPhotoUploading] = useState(false);
 
   const [isSaving, setIsSaving] = useState(false);
+  const [privateFieldsState, setPrivateFieldsState] = useState({
+    uid: null,
+    status: "loading",
+  });
   const [errors] = useState({});
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [dialogTitle, setDialogTitle] = useState("");
@@ -69,48 +74,39 @@ export default function EditProfile() {
   const [tempBio, setTempBio] = useState("");
 
   const router = useRouter();
-  const { user, loading } = useUser();
+  const {
+    user,
+    userData,
+    profileImage,
+    refreshProfileImage,
+    updateUserData,
+    loading,
+  } = useUser();
   const { updateCachedUserLogin } = useCachedUserLogins();
   usePageAnalytics("/profile");
+  const privateFieldsStatus =
+    privateFieldsState.uid === user?.uid
+      ? privateFieldsState.status
+      : "loading";
+  const privateFieldsReady =
+    privateFieldsStatus === "ready";
 
-  // Fetch profile data whenever React `user` changes
+  // Populate cached profile fields from UserContext.
   useEffect(() => {
-    if (!user?.uid) return;
+    if (!user?.uid || !userData) return;
 
-    // TODO: populate this data from UserContext
-    const fetchProfile = async () => {
-      const snap = await getDoc(doc(db, "users", user.uid));
-      if (!snap.exists()) return;
-
-      const userData = snap.data();
-
+    const timeout = setTimeout(() => {
       setFirstName(userData.first_name || "");
       setLastName(userData.last_name || "");
-      setBirthday(userData.birthday || "");
       setCountry(userData.country || "");
-      setVillage(userData.village || "");
-      setGender(userData.gender || "");
       setBio(userData.bio || "");
       setEducationLevel(userData.education_level || "");
-      setIsOrphan(userData.is_orphan ? "Yes" : "No");
-      setGuardian(userData.guardian || "");
       setDreamJob(userData.dream_job || "");
       setFavoriteColor(userData.favorite_color || "");
-
-      try {
-        const downloaded = await getUserPfp(user.uid);
-        setPhotoUri(downloaded || "");
-      } catch (error) {
-        logError(error, {
-          description: "Failed to load profile image",
-        })
-        setPhotoUri("");
-      }
-
+      setPhotoUri(profileImage || "");
       setUserType(userData.user_type || "");
       setFavoriteAnimal(userData.favorite_animal || "");
       setProfession(userData.profession || "");
-      setPronouns(userData.pronouns || "");
 
       if (Array.isArray(userData.hobbies)) {
         setHobbies(userData.hobbies.map((id) => ({ id, label: id })));
@@ -121,10 +117,47 @@ export default function EditProfile() {
       } else {
         setHobbies([]);
       }
+    }, 0);
+
+    return () => clearTimeout(timeout);
+  }, [user, userData, profileImage]);
+
+  useEffect(() => {
+    const uid = user?.uid;
+    if (!uid) return;
+
+    let active = true;
+
+    const fetchPrivateProfileFields = async () => {
+      try {
+        const snapshot = await getDoc(doc(db, "users", uid));
+        if (!active) return;
+        if (!snapshot.exists()) {
+          setPrivateFieldsState({ uid, status: "error" });
+          return;
+        }
+
+        const data = snapshot.data();
+        setVillage(data.village || "");
+        setGender(data.gender || "");
+        setPronouns(data.pronouns || "");
+        setBirthday(data.birthday || "");
+        setIsOrphan(data.is_orphan ? "Yes" : "No");
+        setGuardian(data.guardian || "");
+        setPrivateFieldsState({ uid, status: "ready" });
+      } catch (error) {
+        if (active) {
+          logError(error, { description: "Failed to load private profile fields" });
+          setPrivateFieldsState({ uid, status: "error" });
+        }
+      }
     };
 
-    fetchProfile();
-  }, [user]);
+    fetchPrivateProfileFields();
+    return () => {
+      active = false;
+    };
+  }, [user?.uid]);
 
   // Browser close / refresh guard (from HEAD)
   useEffect(() => {
@@ -154,7 +187,7 @@ export default function EditProfile() {
   };
 
   const handleAvatarSelected = async (blob) => {
-    if (!user?.uid) return;
+    if (!user?.uid || !privateFieldsReady) return;
     setShowAvatarModal(false);
     setIsPhotoUploading(true);
     try {
@@ -174,6 +207,8 @@ export default function EditProfile() {
         return;
       }
 
+      clearCachedUser(user.uid);
+
       try {
         await refreshCachedUserPhoto(user.uid, updateCachedUserLogin);
       } catch (e) {
@@ -182,6 +217,7 @@ export default function EditProfile() {
       }
 
       setPhotoUri(url);
+      await refreshProfileImage(url);
       setShowAvatarModal(false);
       setDialogTitle("Success!");
       setDialogMessage("Profile photo updated successfully.");
@@ -225,6 +261,8 @@ export default function EditProfile() {
     try {
       setIsSaving(true);
       await setDoc(ref, payload, { merge: true });
+      clearCachedUser(user.uid);
+      updateUserData(payload);
       setHasUnsavedChanges(false);
       setIsSaved(true);
       setDialogTitle("Congratulations!");
@@ -389,7 +427,7 @@ export default function EditProfile() {
                   <Input
                     id="village"
                     label="Village"
-                    value={village}
+                    value={privateFieldsReady ? village : ""}
                     onChange={(e) => {
                       setVillage(e.target.value);
                       setHasUnsavedChanges(true);
@@ -402,7 +440,7 @@ export default function EditProfile() {
                   <p className="text-sm text-gray-500 mb-1">Pronouns</p>
                   <Dropdown
                     options={["He/Him", "She/Her", "Other"]}
-                    currentValue={pronouns}
+                    currentValue={privateFieldsReady ? pronouns : ""}
                     valueChange={(v) => {
                       setPronouns(v);
                       setHasUnsavedChanges(true);
@@ -428,7 +466,7 @@ export default function EditProfile() {
                   type="date"
                   id="birthday"
                   label="Birthday"
-                  value={birthday}
+                  value={privateFieldsReady ? birthday : ""}
                   onChange={(e) => {
                     setBirthday(e.target.value);
                     setHasUnsavedChanges(true);
@@ -479,7 +517,7 @@ export default function EditProfile() {
                                 "Friends",
                                 "Other",
                               ]}
-                              currentValue={guardian}
+                              currentValue={privateFieldsReady ? guardian : ""}
                               valueChange={(v) => {
                                 setGuardian(v);
                                 setHasUnsavedChanges(true);
@@ -493,7 +531,7 @@ export default function EditProfile() {
                             <p className="text-sm text-gray-500 mb-1">Is Orphan</p>
                             <Dropdown
                               options={["Yes", "No"]}
-                              currentValue={isOrphan}
+                              currentValue={privateFieldsReady ? isOrphan : ""}
                               valueChange={(v) => {
                                 setIsOrphan(v);
                                 setHasUnsavedChanges(true);
@@ -586,9 +624,14 @@ export default function EditProfile() {
 
             {/* Save */}
             <div className="flex justify-center py-4">
+              {privateFieldsStatus === "error" && (
+                  <p className="mr-3 self-center text-sm text-red-600">
+                    Private profile fields could not be loaded. Reload before saving.
+                  </p>
+                )}
               <Button
                 btnText={isSaving ? <LoadingSpinner /> : "Save"}
-                disabled={isSaving}
+                disabled={isSaving || !privateFieldsReady}
                 onClick={saveProfileData}
                 rounded="rounded-full"
               />
