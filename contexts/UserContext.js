@@ -19,6 +19,7 @@ import {
 import {
   clearAllCachedDiscovery,
 } from "../app/utils/discoveryCache";
+import { authPathForCurrentPage } from "../app/utils/authNavigation";
 
 const UserContext = createContext();
 
@@ -35,6 +36,7 @@ export function UserProvider({ children }) {
   const activeUid = useRef(null);
   const router = useRouter();
   const pathname = usePathname();
+  const wasSignedIn = useRef(false);
 
   const applyUserData = (data) => {
     setUserData(data);
@@ -94,6 +96,9 @@ export function UserProvider({ children }) {
         requestId === authRequestId.current &&
         (auth.currentUser?.uid ?? null) === (authUser?.uid ?? null);
       if (!isCurrentRequest()) return;
+
+      const signedOut = wasSignedIn.current && !authUser;
+      wasSignedIn.current = Boolean(authUser);
 
       const currentUid = authUser?.uid ?? null;
 
@@ -174,6 +179,15 @@ export function UserProvider({ children }) {
         setUserDocRef(null);
         setAnalyticsUserType(null);
         setProfileMissing(false);
+
+        if (!PUBLIC_PATHS.includes(window.location.pathname)) {
+          // A logout should not send the next account back to the previous user's page.
+          router.replace(
+            authPathForCurrentPage(
+              signedOut ? "/choose-account" : "/login",
+            ),
+          );
+        }
         setLoading(false);
       }
     });
@@ -182,14 +196,12 @@ export function UserProvider({ children }) {
       authRequestId.current += 1;
       unsubscribe();
     };
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     if (loading || PUBLIC_PATHS.includes(pathname)) return;
 
-    if (!user) {
-      router.push('/login');
-    } else if (profileMissing && pathname !== '/create-acc') {
+    if (user && profileMissing && pathname !== '/create-acc') {
       router.push('/create-acc');
     }
   }, [loading, pathname, profileMissing, router, user]);
@@ -206,7 +218,7 @@ export function UserProvider({ children }) {
     loading
   };
 
-  if (loading && !PUBLIC_PATHS.includes(pathname)) {
+  if ((loading || !user) && !PUBLIC_PATHS.includes(pathname)) {
     return <LoadingSpinner />;
   }
 

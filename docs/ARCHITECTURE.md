@@ -22,9 +22,11 @@ Connects students with pen pals via a safe, moderated message-style chat.
 Client pages that use hooks or Firebase must include `'use client'`.
 
 ## Data model (chat)
-Firestore structure:
-`conversations/{conversationId}/messages/{messageId}` and `drafts/{userId}`.
-Most real-time UI comes from Firestore listeners; no global state library.
+Drafts and submitted messages share the path
+`conversations/{conversationId}/messages/{messageId}`. Saving a draft refreshes
+`drafted_at`. Submitting it sets `created_at` and changes its status from
+`draft` to `pending_review`. When the sender edits a pending message, the
+app refreshes `created_at` with server time. The sender stays fixed.
 
 Message `attachments` is either `null` or an array of sanitized file-name strings.
 Attachment objects live in Cloud Storage at
@@ -33,10 +35,12 @@ content types, and byte sizes are resolved from Cloud Storage and are never stor
 on the Firestore message.
 
 The conversation composer accepts images, videos, audio files, and PDFs. All
-file pickers use the same selection handler. It checks the first 10 files in
+file pickers and file drops use the same selection handler. It checks the first 10 files in
 each selection and reports rejections alongside the files it accepts. PDFs and
 imported audio are limited to 25 MiB each. Imported audio keeps its original
 format. Voice recordings use the existing media compression profile.
+Folders and unreadable files are rejected. File drops outside the composer do
+not navigate away from the conversation.
 
 Each composer runs up to two attachment uploads at once, including compression.
 The uploader reserves the final Storage filename after compression so two videos

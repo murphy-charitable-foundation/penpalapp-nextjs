@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { db, auth } from "../firebaseConfig";
 import { onAuthStateChanged } from "firebase/auth";
+import { authPathForCurrentPage } from "../utils/authNavigation";
 import { useRouter } from "next/navigation";
 import BottomNavBar from "../../components/bottom-nav-bar";
 import SuccessModal from "../../components/general/admin/SuccessModal";
@@ -178,10 +179,7 @@ export default function Admin() {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setIsAuthLoading(true);
 
-      if (!user) {
-        router.push("/login");
-        return;
-      }
+      if (!user) return;
 
       setUserId(user.uid);
 
@@ -190,7 +188,7 @@ export default function Admin() {
         const snap = await getDoc(userRef);
 
         if (!snap.exists() || snap.data()?.user_type !== "admin") {
-          router.push("/login");
+          router.replace(authPathForCurrentPage());
           return;
         }
 
@@ -437,7 +435,7 @@ export default function Admin() {
                       ) : (
                         <ConversationList
                           conversations={documents}
-                          isAdmin
+                          isAdmin={true}
                           onSelectConversation={(conversation) => {
                             setSelectedMessage(conversation);
                             setActiveView("review");

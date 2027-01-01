@@ -4,8 +4,7 @@ import { useEffect, useState, use } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { doc, getDoc } from "firebase/firestore";
-import { onAuthStateChanged } from "firebase/auth";
-import { auth, db } from "../../firebaseConfig";
+import { db } from "../../firebaseConfig";
 import { useUser } from "../../../contexts/UserContext";
 import { logButtonEvent } from "../../utils/analytics";
 import { getUserPfp } from "../../utils/avatarUtils";
@@ -87,13 +86,6 @@ export default function Page(props) {
     };
     fetchUserData();
   }, [id]);
-
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      if (!currentUser) router.push("/login");
-    });
-    return () => unsubscribe();
-  }, [router]);
 
   return (
       <PageBackground className="bg-gray-100 h-screen flex flex-col overflow-hidden">

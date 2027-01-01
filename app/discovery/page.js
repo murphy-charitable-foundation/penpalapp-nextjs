@@ -10,8 +10,6 @@ import {
   startAfter,
   limit,
 } from "firebase/firestore";
-import { useRouter } from "next/navigation";
-
 import { db } from "../firebaseConfig";
 import { cacheUserPfp, getUserPfp } from "../utils/avatarUtils";
 import {
@@ -37,7 +35,6 @@ import KidsList from "../../components/discovery/KidsList";
 const PAGE_SIZE = 20;
 
 export default function ChooseKid() {
-  const router = useRouter();
   usePageAnalytics("/discovery");
 
   const [kids, setKids] = useState([]);
@@ -54,14 +51,7 @@ export default function ChooseKid() {
   const { user, loading: userLoading } = useUser();
   const userId = user?.uid || "";
 
-  useEffect(() => {
-    if (userLoading) return;
-    if (!user) {
-      router.push("/login");
-    }
-  }, [router, user, userLoading]);
-
-  const calculateAge = (birthdayTimestamp) => {
+  function calculateAge(birthdayTimestamp) {
     if (!birthdayTimestamp) return null;
 
     try {
@@ -96,7 +86,7 @@ export default function ChooseKid() {
     } catch {
       return null;
     }
-  };
+  }
 
   const fetchKids = useCallback(
     async (uid, reset = false, cursor = null) => {
@@ -279,16 +269,16 @@ export default function ChooseKid() {
     [age, pronouns, hobbies],
   );
 
-  // Refetch when filters change
+  // UserProvider owns redirects. Load results for the signed-in account and current filters.
   useEffect(() => {
-    if (!userId) return;
+    if (userLoading || !userId) return;
 
     const timeout = setTimeout(() => fetchKids(userId, true, null), 0);
     return () => {
       clearTimeout(timeout);
       invalidateDiscoveryRequests(userId);
     };
-  }, [userId, fetchKids]);
+  }, [userId, userLoading, fetchKids]);
 
   const loadMoreKids = () => {
     if (loading || !userId) return;

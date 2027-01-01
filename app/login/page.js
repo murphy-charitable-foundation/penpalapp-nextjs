@@ -5,7 +5,8 @@ import { signInWithEmailAndPassword } from "firebase/auth";
 import { db, auth } from "../firebaseConfig";
 import { doc, getDoc } from "firebase/firestore";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { getReturnTo, signedInPath, withReturnTo } from "../utils/authNavigation";
 
 import Button from "../../components/general/Button";
 import Input from "../../components/general/Input";
@@ -27,6 +28,9 @@ export default function Login() {
   const [isNavigating, setIsNavigating] = useState(false);
 
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const returnTo = getReturnTo(searchParams);
+  const forceLogin = Boolean(searchParams.get("force"));
   const {
     hydrated,
     addCachedUserLogin,
@@ -51,21 +55,15 @@ export default function Login() {
 
   usePageAnalytics(`/login`);
 
-  // Only depend on [hydrated]. Do NOT add searchParams or cachedUserLogins - searchParams
-  // gets a new reference every render and causes this effect to run 20+ times/sec.
+  // Adding an account after successful login must not reopen the chooser.
   useEffect(() => {
-    if (!hydrated || hasRedirected.current) return;
-    if (
-      typeof window !== "undefined" &&
-      new URLSearchParams(window.location.search).get("force")
-    )
-      return;
+    if (!hydrated || hasRedirected.current || forceLogin) return;
     if (cachedUserLogins?.length > 0) {
       hasRedirected.current = true;
-      router.replace("/choose-account");
+      router.replace(withReturnTo("/choose-account", returnTo));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hydrated]);
+  }, [hydrated, forceLogin, returnTo]);
 
   const startNavigationSpinner = () => {
     window.dispatchEvent(new Event("app:navigation-start"));
@@ -110,11 +108,7 @@ export default function Login() {
 
         logInEvent("success", data.user_type);
 
-        if (data.user_type === "admin") {
-          router.push("/admin");
-        } else {
-          router.push("/inbox");
-        }
+        router.replace(signedInPath(data.user_type, returnTo));
       } else {
 
         logInEvent("success", "new_user");
@@ -153,7 +147,7 @@ export default function Login() {
   const handleForgotPassword = () => {
     startNavigationSpinner();
     clearAllCachedUserLogins();
-    router.push("/reset-password");
+    router.push(withReturnTo("/reset-password", returnTo));
   };
 
   if (loading || isNavigating) {
@@ -171,7 +165,7 @@ export default function Login() {
       <PageContainer maxWidth="md" padding="p-8" className="!overflow-y-auto">
         <PageHeader title="Login" backHref="/" />
 
-        <form className="mt-8 space-y-6" onSubmit={handleSubmit} suppressHydrationWarning>
+        <form method="post" className="mt-8 space-y-6" onSubmit={handleSubmit} suppressHydrationWarning>
           <Input
             suppressHydrationWarning
             type="email"
@@ -227,7 +221,7 @@ export default function Login() {
               btnType="submit"
               btnText="Log in"
               color="green"
-              disabled={loading}
+              disabled={!hydrated || loading}
             />
           </div>
         </form>
